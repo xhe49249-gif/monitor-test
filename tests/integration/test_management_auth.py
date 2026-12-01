@@ -2,12 +2,13 @@ from contextlib import asynccontextmanager
 from types import SimpleNamespace
 
 import pytest
+from fastapi import FastAPI
 from fastapi.testclient import TestClient
-from starlette.datastructures import State
 from starlette.websockets import WebSocketDisconnect
 
 from src.api import auth
 from src.app import app
+from src.infrastructure.persistence import management_sessions
 
 
 ORIGIN = "http://localhost:8123"
@@ -22,7 +23,7 @@ def management_client(tmp_path, monkeypatch):
         yield
 
     monkeypatch.setattr(app.router, "lifespan_context", no_runtime)
-    monkeypatch.setattr(app, "state", State({"auth_sessions": {}}))
+    monkeypatch.setenv("APP_DATABASE_FILE", str(tmp_path / "auth.sqlite3"))
     monkeypatch.setattr(
         auth,
         "get_settings",
@@ -99,7 +100,7 @@ def test_manage_rejects_cross_origin_and_untrusted_host(management_client):
     assert client.get("/api/accounts").json() == []
 
 
-def test_https_cookie_is_secure_and_session_expiry_is_checked(management_client):
+def test_https_cookie_is_secure(management_client):
     client = management_client
     origin = "https://localhost:8123"
     response = client.post(
@@ -110,9 +111,39 @@ def test_https_cookie_is_secure_and_session_expiry_is_checked(management_client)
     assert client.get(f"{origin}/auth/status").status_code == 200
     assert client.get("/auth/status").status_code == 401
 
+
+def test_session_survives_restart_and_renews_browser_cookie(management_client, monkeypatch):
+    client = management_client
+    start = 1700000000
+    monkeypatch.setattr(management_sessions, "time", lambda: start)
+    response = _login(client)
+    assert f"Max-Age={auth.COOKIE_MAX_AGE}" in response.headers["set-cookie"]
     token = client.cookies[auth.SESSION_COOKIE]
-    app.state.auth_sessions[token].expires_at = auth.monotonic() - 1
-    assert client.get(f"{origin}/auth/status").status_code == 401
+
+    fresh_app = FastAPI()
+    auth.install_authentication(fresh_app)
+    with TestClient(fresh_app, base_url=ORIGIN) as reopened:
+        reopened.cookies.set(auth.SESSION_COOKIE, token, domain="localhost.local", path="/")
+        monkeypatch.setattr(management_sessions, "time", lambda: start + 90 * 24 * 3600)
+        result = reopened.get("/auth/status")
+        assert result.status_code == 200
+        assert f"Max-Age={auth.COOKIE_MAX_AGE}" in result.headers["set-cookie"]
+        assert "set-cookie" not in reopened.get("/auth/status").headers
+        assert reopened.post("/auth/logout").status_code == 204
+    assert client.get("/auth/status").status_code == 401
+
+
+def test_logins_are_independent_and_bound_to_current_credentials(management_client, monkeypatch):
+    client = management_client
+    _login(client)
+    with TestClient(app, base_url=ORIGIN) as other:
+        _login(other)
+        assert other.post("/auth/logout").status_code == 204
+    assert client.get("/auth/status").status_code == 200
+    settings = auth.get_settings()
+    settings.web_password = "changed-password"
+    monkeypatch.setattr(auth, "get_settings", lambda: settings)
+    assert client.get("/auth/status").status_code == 401
 
 
 def test_websocket_requires_session_and_closes_on_logout(management_client):

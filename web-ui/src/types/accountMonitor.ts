@@ -44,6 +44,7 @@ export interface AccountFieldConflict {
 }
 
 export interface GameAccount extends AccountDraft {
+  first_seen_at?: string | null
   id: number
   input_method: AccountInputMethod
   observation_id: number
@@ -120,7 +121,8 @@ export interface PlanDraft {
   name: string
   task_id: number | null
   unknown_policy: UnknownPolicy
-  rule: AccountRule
+  rule: AccountRule | null
+  preferred_skins: string[]
 }
 
 export interface MonitoringPlan extends PlanDraft {
@@ -132,7 +134,8 @@ export interface MonitoringPlan extends PlanDraft {
 export interface PlanVersion {
   version: number
   unknown_policy: UnknownPolicy
-  rule: AccountRule
+  rule: AccountRule | null
+  preferred_skins: string[]
 }
 
 export type RuleTruth = 'true' | 'false' | 'unknown'

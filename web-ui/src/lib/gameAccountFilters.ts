@@ -3,9 +3,14 @@ import type { AccountRuleCondition, AccountSearch, ManagedAccountPlatform } from
 export const managedAccountPlatforms = ['panzhi', 'pangxie'] as const satisfies readonly ManagedAccountPlatform[]
 
 const equivalentSkinQualities = [
+  ['荣耀典藏', '荣耀皮肤', '荣耀典藏皮肤'],
   ['无双', '无双皮肤'],
+  ['珍品无双', '珍品无双皮肤'],
   ['传说', '传说皮肤'],
   ['史诗', '史诗皮肤'],
+  ['珍品传说', '珍品传说皮肤'],
+  ['星传说', '星传说皮肤'],
+  ['其他皮肤', '其它皮肤'],
 ] as const
 
 export interface GameAccountFilters {
@@ -38,8 +43,20 @@ export function emptyGameAccountFilters(): GameAccountFilters {
   }
 }
 
-function splitTerms(text: string): string[] {
+export function splitTerms(text: string): string[] {
   return text.split(/[,，\n]/).map((value) => value.trim()).filter(Boolean)
+}
+
+function skinQualityAliases(term: string) {
+  return equivalentSkinQualities.find(group => group.some(alias => alias === term)) ?? [term]
+}
+
+export function canonicalSkinQuality(term: string): string {
+  return skinQualityAliases(term)[0] ?? term
+}
+
+export function expandSkinQualities(terms: string[]): string[] {
+  return [...new Set(terms.flatMap(term => [...skinQualityAliases(term)]))]
 }
 
 export function gameAccountSearchCriteria(filters: GameAccountFilters): Omit<AccountSearch, 'offset' | 'limit'> {
@@ -47,8 +64,7 @@ export function gameAccountSearchCriteria(filters: GameAccountFilters): Omit<Acc
   const choices = [
     ['server', filters.server ? [filters.server] : []],
     ['os', filters.os ? [filters.os] : []],
-    ['skin_qualities', splitTerms(filters.skinQualities).flatMap((term) =>
-      equivalentSkinQualities.find(([short, full]) => term === short || term === full) ?? [term])],
+    ['skin_qualities', expandSkinQualities(splitTerms(filters.skinQualities))],
   ] as const
   for (const [field, values] of choices) {
     if (values.length) conditions.push({ type: 'condition', field, operator: 'in', value: [...new Set(values)] })

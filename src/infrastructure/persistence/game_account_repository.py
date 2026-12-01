@@ -6,12 +6,13 @@ from collections.abc import Callable, Iterator, Sequence
 from datetime import datetime, timezone
 
 from src.domain.models.game_account import (
-    PLATFORM_ALIASES,
+    PLATFORM_ALIASES, MANAGED_ACCOUNT_PLATFORMS,
     AccountObservation,
     GameAccount,
     GameAccountPayload,
     InputMethod,
 )
+from src.domain.skin_catalog import skin_names, skin_quality
 from src.infrastructure.persistence.sqlite_bootstrap import bootstrap_sqlite_storage
 from src.infrastructure.persistence.sqlite_connection import sqlite_connection
 
@@ -20,7 +21,10 @@ AccountObservationsSaved = Callable[[sqlite3.Connection, int, Sequence[GameAccou
 
 
 LATEST_ACCOUNT = """
-SELECT account.id, observation.id AS observation_id, input.input_method, observation.payload_json
+SELECT account.id, observation.id AS observation_id, input.input_method, observation.payload_json,
+       (SELECT first_input.received_at FROM game_account_observations first_obs
+        JOIN game_account_inputs first_input ON first_input.id = first_obs.input_id
+        WHERE first_obs.account_id = account.id ORDER BY first_obs.id LIMIT 1) AS first_seen_at
 FROM game_accounts AS account
 JOIN game_account_observations AS observation ON observation.id = (
     SELECT latest.id FROM game_account_observations AS latest
@@ -48,6 +52,7 @@ def _to_account(row: sqlite3.Row) -> GameAccount:
         "id": row["id"],
         "observation_id": row["observation_id"],
         "input_method": row["input_method"],
+        "first_seen_at": row["first_seen_at"] if "first_seen_at" in row.keys() else None,
     })
 
 
@@ -107,6 +112,27 @@ def iter_accounts(
     )
     for row in rows:
         yield _to_account(row)
+
+
+def list_skin_catalog() -> list[dict]:
+    """Collect distinct names from the latest observation of each active managed listing."""
+    bootstrap_sqlite_storage()
+    with sqlite_connection() as conn:
+        rows = conn.execute(f"""
+            WITH latest AS ({LATEST_ACCOUNT}
+                WHERE account.archived_at IS NULL AND account.platform IN (?, ?))
+            SELECT DISTINCT json_extract(skin.value, '$.name') AS name,
+                   json_extract(skin.value, '$.quality') AS quality,
+                   json_extract(latest.payload_json, '$.source') AS source
+            FROM latest, json_each(latest.payload_json, '$.skins') AS skin
+            WHERE skin.type = 'object'
+        """, MANAGED_ACCOUNT_PLATFORMS)
+        groups: dict[str | None, set[str]] = {}
+        for row in rows:
+            names = skin_names(row["name"], row["source"])
+            if names:
+                groups.setdefault(skin_quality(row["quality"]), set()).update(names)
+    return [{"quality": quality, "names": sorted(names)} for quality, names in groups.items()]
 
 
 def count_accounts(*, conn: sqlite3.Connection) -> int:
@@ -295,6 +321,32 @@ def save_imported_accounts(
                 for account_id, (observation_id, payload) in final_records.items()
             ])
     return len(records)
+
+
+def save_collected_account(conn, record: dict, payload: GameAccountPayload, *, on_saved: AccountObservationsSaved) -> str:
+    """Merge observed fields and save a changed listing within the collector's transaction."""
+    existing = conn.execute(
+        "SELECT id, archived_at FROM game_accounts WHERE platform = ? AND platform_item_id = ?",
+        (payload.platform, payload.platform_item_id),
+    ).fetchone()
+    if existing:
+        if existing["archived_at"] is not None:
+            return "skipped"
+        previous = _read_account(conn, existing["id"])
+        previous_values = previous.model_dump(include=set(GameAccountPayload.model_fields))
+        observed = payload.model_dump(exclude_none=True)
+        merged = GameAccountPayload.model_validate({**previous_values, **observed})
+        if merged == GameAccountPayload.model_validate(previous_values):
+            return "unchanged"
+        payload = merged
+
+    account_id = _upsert_identity(conn, payload)
+    raw = json.dumps(record, ensure_ascii=False).encode("utf-8")
+    input_id = _record_input(conn, "json", raw)
+    observation_id = _record_observation(conn, account_id, input_id, 1, payload)
+    account = GameAccount(**payload.model_dump(), id=account_id, observation_id=observation_id, input_method="json")
+    on_saved(conn, input_id, [account])
+    return "updated" if existing else "added"
 
 
 def archive_account(account_id: int) -> bool:

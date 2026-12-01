@@ -6,7 +6,7 @@ from datetime import date, datetime
 from decimal import Decimal, InvalidOperation
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, JsonValue, StrictInt, model_validator
+from pydantic import BaseModel, ConfigDict, Field, JsonValue, StrictInt, StringConstraints, field_validator, model_validator
 
 
 Operator = Literal["range", "gte", "lte", "in", "all_of", "any_of"]
@@ -152,16 +152,29 @@ RuleGroup.model_rebuild()
 RuleExclusion.model_rebuild()
 
 
+PreferredSkins = Annotated[list[Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=200)]], Field(max_length=200)]
+
+
 class MonitoringPlanInput(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
 
     name: str = Field(min_length=1, max_length=120)
     task_id: StrictInt | None = Field(default=None, ge=0)
     unknown_policy: UnknownPolicy = "review"
-    rule: Rule
+    rule: Rule | None
+    preferred_skins: PreferredSkins = Field(default_factory=list)
+
+    @field_validator("preferred_skins")
+    @classmethod
+    def unique_preferences(cls, value: list[str]) -> list[str]:
+        return list(dict.fromkeys(value))
 
     @model_validator(mode="after")
     def validate_rule_size(self) -> MonitoringPlanInput:
+        if self.rule is None:
+            if not self.preferred_skins:
+                raise ValueError("请选择至少一个筛选条件或一款偏好皮肤。")
+            return self
         pending = [(self.rule, 1)]
         count = 0
         while pending:
@@ -187,7 +200,8 @@ class MonitoringPlanVersion(BaseModel):
     plan_id: int
     version: int
     unknown_policy: UnknownPolicy
-    rule: Rule
+    rule: Rule | None
+    preferred_skins: PreferredSkins = Field(default_factory=list)
     created_at: datetime
 
 
@@ -218,6 +232,21 @@ class MonitoringPlanMatch(BaseModel):
     truth: Truth
     reasons: list[RuleReason]
     evaluated_at: datetime
+
+
+class CurrentCandidate(BaseModel):
+    account_id: int
+    title: str | None
+    price: Decimal | None
+    url: str | None
+    preferences: list[str]
+
+
+class CurrentCandidates(BaseModel):
+    items: list[CurrentCandidate]
+    total: int
+    offset: int
+    limit: int
 
 
 class MonitoringPlanMatches(BaseModel):

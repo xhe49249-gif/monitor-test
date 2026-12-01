@@ -151,6 +151,7 @@ class GameAccountPayload(BaseModel):
 
 
 class GameAccount(GameAccountPayload):
+    first_seen_at: datetime | None = None
     id: int
     observation_id: int
     input_method: InputMethod

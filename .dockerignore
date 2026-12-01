@@ -1,6 +1,7 @@
 __pycache__
 *.pyc
 .env
+.env.local
 state/
 xianyu_state.json
 config.json

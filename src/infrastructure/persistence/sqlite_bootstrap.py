@@ -36,6 +36,8 @@ TASK_SCHEMA_MIGRATION_KEY = "migration:keyword_tasks"
 GAME_ACCOUNT_MIGRATION_KEY = "migration:game_account_rules_v1"
 ACCOUNT_NOTIFICATION_MIGRATION_KEY = "migration:account_notifications_v1"
 BARK_TEST_MIGRATION_KEY = "migration:bark_push_tests_v1"
+MATCH_LOOKUP_KEY = "migration:current_plan_match_index_v1"
+PREFERRED_SKINS_MIGRATION_KEY = "migration:plan_preferred_skins_v1"
 TASK_COLUMNS = (
     "id", "task_name", "enabled", "keyword", "description", "max_pages",
     "personal_only", "min_price", "max_price", "cron", "account_state_file",
@@ -71,6 +73,11 @@ def bootstrap_sqlite_storage(
             _import_results_if_needed(conn, legacy_result_dir)
             _import_price_snapshots_if_needed(conn, legacy_price_history_dir)
             _migrate_game_accounts(conn)
+            _migrate_preferred_skins(conn)
+            if not _bootstrap_completed(conn, MATCH_LOOKUP_KEY):
+                conn.execute("CREATE INDEX IF NOT EXISTS idx_plan_observation_match "
+                             "ON monitoring_plan_matches(plan_id, version, account_id, observation_id, id DESC)")
+                _mark_bootstrap_completed(conn, MATCH_LOOKUP_KEY)
             _migrate_account_notifications(conn)
             _migrate_bark_push_tests(conn)
             conn.execute(
@@ -97,6 +104,8 @@ def _is_bootstrapped(conn) -> bool:
         GAME_ACCOUNT_MIGRATION_KEY,
         ACCOUNT_NOTIFICATION_MIGRATION_KEY,
         BARK_TEST_MIGRATION_KEY,
+        PREFERRED_SKINS_MIGRATION_KEY,
+        MATCH_LOOKUP_KEY,
     ))
 
 
@@ -106,6 +115,12 @@ def _migrate_game_accounts(conn) -> None:
     for statement in (*GAME_ACCOUNT_SCHEMA, *MONITORING_PLAN_SCHEMA):
         conn.execute(statement)
     _mark_bootstrap_completed(conn, GAME_ACCOUNT_MIGRATION_KEY)
+
+
+def _migrate_preferred_skins(conn) -> None:
+    if not _bootstrap_completed(conn, PREFERRED_SKINS_MIGRATION_KEY):
+        conn.execute("ALTER TABLE monitoring_plan_versions ADD COLUMN preferred_skins_json TEXT NOT NULL DEFAULT '[]'")
+        _mark_bootstrap_completed(conn, PREFERRED_SKINS_MIGRATION_KEY)
 
 
 def _migrate_account_notifications(conn) -> None:

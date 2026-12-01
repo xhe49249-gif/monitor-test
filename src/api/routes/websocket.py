@@ -2,51 +2,38 @@
 WebSocket 路由
 提供实时通信功能
 """
-import asyncio
-from time import monotonic
-
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect
 
-from src.api.auth import get_session, is_allowed_request
+from src.api.auth import active_connections, get_session, is_allowed_request
 
 
 router = APIRouter()
-
-# 全局 WebSocket 连接管理
-active_connections: set[WebSocket] = set()
-
 
 @router.websocket("/ws")
 async def websocket_endpoint(
     websocket: WebSocket,
 ):
     """仅接受已登录、同源的管理页面连接。"""
-    session = get_session(websocket) if is_allowed_request(websocket) else None
-    if session is None:
+    if not is_allowed_request(websocket) or await get_session(websocket) is None:
         await websocket.close(code=1008)
         return
 
     await websocket.accept()
-    session.connections.add(websocket)
     active_connections.add(websocket)
 
     try:
+        # Logout can race with the handshake before this socket is registered.
+        if await get_session(websocket) is None:
+            await websocket.close(code=1008)
+            return
         while True:
-            remaining = session.expires_at - monotonic()
-            if remaining <= 0:
-                break
-            message = await asyncio.wait_for(websocket.receive(), timeout=remaining)
+            message = await websocket.receive()
             if message["type"] == "websocket.disconnect":
                 return
-    except TimeoutError:
-        pass
     except WebSocketDisconnect:
         return
     finally:
         active_connections.discard(websocket)
-        session.connections.discard(websocket)
-
-    await websocket.close(code=1008)
 
 
 async def broadcast_message(message_type: str, data: dict):
@@ -60,7 +47,7 @@ async def broadcast_message(message_type: str, data: dict):
     disconnected = set()
 
     for connection in list(active_connections):
-        if get_session(connection) is None:
+        if await get_session(connection) is None:
             disconnected.add(connection)
             continue
         try:

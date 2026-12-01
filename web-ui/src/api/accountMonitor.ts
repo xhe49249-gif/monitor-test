@@ -16,6 +16,15 @@ function jsonRequest(method: 'POST' | 'PUT', body: object): RequestInit {
   }
 }
 
+export interface SkinCatalogGroup {
+  quality: string | null
+  names: string[]
+}
+
+export function listSkinCatalog(): Promise<SkinCatalogGroup[]> {
+  return http(`${accountsPath}/skin-catalog`)
+}
+
 export function listGameAccounts(offset: number, limit: number, q?: string): Promise<AccountPage> {
   return http(accountsPath, { params: { offset, limit, q } })
 }

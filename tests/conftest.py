@@ -92,10 +92,11 @@ class FakeSchedulerService:
 
 
 @pytest.fixture()
-def api_context(tmp_path):
+def api_context(tmp_path, monkeypatch):
     config_file = tmp_path / "config.json"
     config_file.write_text("[]", encoding="utf-8")
     db_path = tmp_path / "app.sqlite3"
+    monkeypatch.setenv("APP_DATABASE_FILE", str(db_path))
 
     repository = SqliteTaskRepository(
         db_path=str(db_path),

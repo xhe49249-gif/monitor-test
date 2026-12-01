@@ -111,6 +111,131 @@ def _deliver():
     asyncio.run(delivery.deliver_pending_account_notifications())
 
 
+def test_panzhi_collection_baseline_rechecks_and_notifies_once(local_app, mock_bark, monkeypatch):
+    from src.services import panzhi_collection as collector
+
+    prices = {"A1": 800, "B2": 600}
+    visible = ["A1"]
+
+    def public_page(_session, url):
+        if url == collector.LIST_URL:
+            return "".join(f'<a href="/goodsDetails/{item}/6?from=list">挂牌</a>' for item in visible)
+        item = url.split("/")[-2]
+        return (
+            f'<meta name="description" content="王者荣耀，商品编号{item}，售价：{prices[item]}，">'
+            f'<h1>{item} 号 商品</h1><span>{item} 号 【区服】苹果QQ【皮肤数量】12</span>'
+        )
+
+    monkeypatch.setattr(collector, "_page", public_page)
+    endpoint = "/api/collectors/panzhi"
+    with local_app() as client:
+        plan = _plan(client, "价格监控", {"enabled": True, "notify_price_drop": True, "min_drop_amount": "30"})
+        _put(client, f"{NOTIFICATIONS}/settings", {"enabled": True})
+        _put(client, endpoint, {"enabled": True, "interval_minutes": 10})
+        first = collector.collect(scheduled=True)["last"]
+        assert first["added"] == 1 and first["errors"] == []
+        assert collector.collect(scheduled=True) is None
+        assert _events(client) == []
+        visible[:] = ["B2"]
+        prices["A1"] = 700
+        second = collector.collect()["last"]
+        assert (second["added"], second["updated"], second["rechecked"]) == (1, 1, 1)
+        third = collector.collect()["last"]
+        assert third["unchanged"] == 2
+        page = client.get(ACCOUNTS).json()
+        assert page["total"] == 2
+        assert all(item["first_seen_at"] and item["server"] == "qq" and item["skin_count"] == 12 for item in page["items"])
+        _deliver()
+        assert {(event["plan_id"], event["event_type"]) for event in _events(client)} == {
+            (plan, "first_match"), (plan, "price_drop"),
+        }
+        assert len(mock_bark.calls) == 2
+        visible.clear()
+        failed = collector.collect()
+        assert failed["last"]["errors"] and not failed["running"]
+        assert client.get(ACCOUNTS).json()["total"] == 2
+
+
+def test_full_inventory_resumes_across_pages_and_matches_before_pagination(local_app, monkeypatch):
+    from src.services import panzhi_collection as collector
+    endpoint, plans = "/api/collectors/panzhi", "/api/monitoring-plans"
+    verified = False
+    read = []
+
+    def browse(*, interactive, on_items, on_status):
+        assert interactive
+        on_items([f"A{i}" for i in range(10)])
+        if not verified:
+            raise collector.VerificationNeeded("需要人工验证")
+        on_items([f"A{i}" for i in range(8, 22)])
+        on_items([f"A{i}" for i in range(20, 36)])
+
+    def detail(session, url):
+        item = url.split("/")[-2]
+        read.append(item)
+        price = 100 if item in ("A31", "A35") else 4000
+        return f'<meta name="description" content="王者荣耀，商品编号{item}，售价：{price}元"><h1>{item}</h1>'
+
+    monkeypatch.setattr(collector, "browse_inventory", browse)
+    monkeypatch.setattr(collector, "_page", detail)
+    monkeypatch.setattr(collector, "ITEM_DELAY", 0)
+    with local_app() as client:
+        def run():
+            assert client.post(endpoint + "/run").status_code == 202
+            end = monotonic() + 10
+            while monotonic() < end:
+                state = client.get(endpoint).json()
+                if not state["running"]:
+                    return state["full"]
+                sleep(0.03)
+            pytest.fail("collector did not finish")
+
+        plan_id = _plan(client, "全库匹配", {"enabled": False})
+        first = run()
+        assert (first["stage"], first["discovered"], first["processed"]) == ("verification", 10, 10)
+        verified = True
+        full = run()
+        assert (full["stage"], full["discovered"], full["processed"], full["added"]) == ("complete", 36, 36, 36)
+        assert len(read) == len(set(read)) == 36
+        assert client.get(ACCOUNTS).json()["total"] == 36
+        target = f"{plans}/{plan_id}"
+        page = client.get(target + "/candidates?limit=1&offset=1").json()
+        assert page["total"] == 2 and page["items"][0]["title"] == "A31"
+        assert client.get(target + "/matches").json()["total"] == 36
+        _put(client, target, {"name": "新条件", "rule": {"type":"condition","field":"price","operator":"gte","value":4000}})
+        assert client.get(target + "/candidates").json()["total"] == 34
+        assert not _events(client)
+
+
+def test_waiting_inventory_can_pause_and_resume_without_losing_counts(local_app, monkeypatch):
+    from src.services import panzhi_collection as collector
+    waiting = False
+
+    def browse(*, interactive, on_items, on_status):
+        nonlocal waiting
+        on_status("verification", "等待网站验证")
+        waiting = True
+        while True:
+            with collector.sqlite_connection() as conn:
+                if collector._read(conn).pause_requested:
+                    break
+            sleep(0.01)
+        on_status("reading", "")
+
+    monkeypatch.setattr(collector, "browse_inventory", browse)
+    endpoint = "/api/collectors/panzhi"
+    with local_app() as client:
+        assert client.post(endpoint + "/run").status_code == 202
+        until = monotonic() + 4
+        while not waiting and monotonic() < until:
+            sleep(0.01)
+        assert waiting
+        assert client.post(endpoint + "/pause").status_code == 200
+        while client.get(endpoint).json()["running"] and monotonic() < until:
+            sleep(0.01)
+        assert client.get(endpoint).json()["full"]["stage"] == "paused"
+
+
 def test_import_notifies_first_match_once_and_respects_scoped_switches(local_app, mock_bark):
     rule = {"type": "and", "children": [
         {"type": "condition", "field": "price", "operator": "lte", "value": "1000"},
@@ -144,6 +269,47 @@ def test_import_notifies_first_match_once_and_respects_scoped_switches(local_app
         _deliver()
         assert {item["plan_id"] for item in _events(client)} == {enabled}
         assert len(mock_bark.calls) == 2
+
+
+def test_preferred_skins_annotate_matches_without_filtering_or_triggering_alerts(local_app, mock_bark):
+    with local_app() as client:
+        plans = "/api/monitoring-plans"
+        _put(client, f"{NOTIFICATIONS}/settings", {"enabled": True})
+        plan_id = _plan(client, "偏好测试", {"enabled": True, "notify_first_match": True})
+        path = f"{plans}/{plan_id}"
+        budget = {"type": "condition", "field": "price", "operator": "lte", "value": 2000}
+        config = {"name": "偏好测试", "rule": budget, "unknown_policy": "reject"}
+        prefs = ["无相", "倪克斯神谕"]
+        updated = _put(client, path, {**config, "preferred_skins": prefs})
+        assert updated["version"] == 2
+        assert _put(client, path, config)["preferred_skins"] == prefs
+        skins = [{"name": "武则天_倪克斯神谕", "aliases": ["无相"]}]
+        _import(client, _record("owned", 1900, source="panzhi:web:v1", skins=skins),
+                _record("absent", 1900, skins=[], skins_complete=True),
+                _record("unknown", 1900, skins=None),
+                _record("over-budget", 2100, source="panzhi:web:v1", skins=skins))
+        page = client.post(path + "/evaluate", json={}).json()["items"]
+        by_title = {item["account_title"]: item for item in page}
+        expected = {"owned": ("match", "true"), "absent": ("match", "false"),
+                    "unknown": ("match", "unknown"), "over-budget": ("no_match", "true")}
+        for key, (result, ownership) in expected.items():
+            item = by_title[f"合成账号 {key}"]
+            assert item["result"] == result
+            [reason] = [r for r in item["reasons"] if r["field"] == "preferred_skins"]
+            assert reason["truth"] == ownership and "无相、倪克斯神谕" in reason["message"]
+        _deliver()
+        assert len(mock_bark.calls) == 3
+        for text in ("已拥有", "未拥有", "清单未确认"):
+            assert any(f"偏好皮肤 · {text} 无相、倪克斯神谕" in msg["body"] for msg in mock_bark.calls)
+        assert not any("over-budget" in msg["body"] for msg in mock_bark.calls)
+        only = _put(client, path, {**config, "rule": None, "preferred_skins": prefs})
+        assert only["version"] == 3
+        assert {r["result"] for r in client.post(path + "/evaluate", json={}).json()["items"]} == {"match"}
+        assert client.put(path, json={**config, "rule": None, "preferred_skins": []}).status_code == 422
+        history = client.get(path + "/versions").json()
+        assert [v["preferred_skins"] for v in history] == [prefs, prefs, []]
+        cleared = _put(client, path, {**config, "preferred_skins": []})
+        assert cleared["version"] == 4 and not cleared["preferred_skins"]
 
 
 def test_price_alert_requires_a_new_decline_and_all_thresholds(local_app, mock_bark):

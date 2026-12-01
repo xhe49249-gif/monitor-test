@@ -6,6 +6,7 @@ from decimal import Decimal
 from src.domain.models.account_rule import (
     RULE_FIELDS,
     MatchResult,
+    MonitoringPlanInput,
     Rule,
     RuleCondition,
     RuleExclusion,
@@ -16,6 +17,7 @@ from src.domain.models.account_rule import (
     parse_rule_threshold,
 )
 
+from src.domain.skin_catalog import skin_names, skin_quality
 from src.domain.models.game_account import GameAccount, OS_ALIASES, PLATFORM_ALIASES, SERVER_ALIASES
 
 _SKIN_ATTRIBUTES = {
@@ -59,22 +61,27 @@ def _normalized_field_value(field: str, value: str) -> str:
     return aliases.get(normalized, normalized)
 
 
-def _evaluate_skins(condition: RuleCondition, account: "GameAccount") -> tuple[Truth, str]:
+def _skin_ownership(choices: list[str], account: GameAccount) -> list[Truth]:
     if account.skins is None:
-        return "unknown", "皮肤清单未知。"
-
+        return ["unknown"] * len(choices)
     aliases = {
         _normalized(value)
         for skin in account.skins
-        for value in (skin.id, skin.name, *(skin.aliases or ()))
+        for value in (skin.id, skin.name, *(skin.aliases or ()), *skin_names(skin.name, account.source))
         if value is not None
     }
     absent: Truth = "false" if account.skins_complete is True else "unknown"
-    choices = condition.value
-    truths: list[Truth] = [
+    return [
         "true" if _normalized(choice) in aliases else absent
         for choice in choices
     ]
+
+
+def _evaluate_skins(condition: RuleCondition, account: GameAccount) -> tuple[Truth, str]:
+    if account.skins is None:
+        return "unknown", "皮肤清单未知。"
+    choices = condition.value
+    truths = _skin_ownership(choices, account)
     combined = _and(truths) if condition.operator == "all_of" else _or(truths)
     checks = "、".join(
         f"{choice.strip()}（{_TRUTH_LABELS[state]}）"
@@ -89,6 +96,9 @@ def _evaluate_skin_attribute(condition: RuleCondition, account: "GameAccount") -
         return "unknown", f"{label}未知。"
     choices = {_normalized(value) for value in condition.value}
     values = [getattr(skin, _SKIN_ATTRIBUTES[condition.field]) for skin in account.skins]
+    if condition.field == "skin_qualities":
+        choices = {skin_quality(value) for value in choices}
+        values = [skin_quality(value) for value in values]
     if any(value is not None and _normalized(value) in choices for value in values):
         return "true", f"{label}包含所选值。"
     if account.skins_complete is not True or None in values:
@@ -168,4 +178,20 @@ def evaluate_account_rule(
         ))
     else:
         result = "match" if truth == "true" else "no_match"
+    return truth, result, reasons
+
+
+def evaluate_plan_account(plan: MonitoringPlanInput, account: GameAccount) -> tuple[Truth, MatchResult, list[RuleReason]]:
+    if plan.rule is None:
+        truth, result, reasons = "true", "match", []
+    else:
+        truth, result, reasons = evaluate_account_rule(plan.rule, account, plan.unknown_policy)
+    if plan.preferred_skins:
+        ownership = _skin_ownership(plan.preferred_skins, account)
+        labels = {"true": "已拥有", "false": "未拥有", "unknown": "清单未确认"}
+        for state, label in labels.items():
+            names = [name for name, owned in zip(plan.preferred_skins, ownership) if owned == state]
+            if names:
+                reasons.append(RuleReason(path=f"$preferred_skins.{state}", field="preferred_skins", truth=state,
+                                          message=f"偏好皮肤 · {label} {'、'.join(names)}"))
     return truth, result, reasons

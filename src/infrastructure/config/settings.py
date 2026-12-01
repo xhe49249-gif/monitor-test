@@ -8,7 +8,7 @@ try:
 except ImportError:
     from pydantic import BaseSettings
     _USING_PYDANTIC_SETTINGS = False
-from pydantic import Field
+from pydantic import Field, SecretStr
 from typing import Optional
 
 DEFAULT_TELEGRAM_API_BASE_URL = "https://api.telegram.org"
@@ -35,6 +35,16 @@ else:
             env_file_encoding = "utf-8"
             extra = "ignore"
             protected_namespaces = ()
+
+
+class PanzhiLoginSettings(_EnvSettings):
+    username: Optional[SecretStr] = _env_field(None, "PANZHI_USERNAME")
+    password: Optional[SecretStr] = _env_field(None, "PANZHI_PASSWORD")
+
+
+def get_panzhi_login() -> PanzhiLoginSettings:
+    # Resolve at login time so rotating these credentials does not require a restart.
+    return PanzhiLoginSettings(_env_file=(".env", ".env.local"))
 
 
 class NotificationSettings(_EnvSettings):

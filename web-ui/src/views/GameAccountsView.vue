@@ -5,6 +5,7 @@ import { useI18n } from 'vue-i18n'
 import {
   archiveGameAccount, getGameAccount, importGameAccounts, saveGameAccount, searchGameAccounts,
 } from '@/api/accountMonitor'
+import PanzhiCollection from '@/components/PanzhiCollection.vue'
 import AccountComparisonDialog from '@/components/AccountComparisonDialog.vue'
 import AccountHistoryDialog from '@/components/AccountHistoryDialog.vue'
 import { formatDateTime } from '@/i18n'
@@ -344,6 +345,8 @@ onMounted(loadAccounts)
       </div>
     </header>
 
+    <PanzhiCollection @collected="loadAccounts" />
+
     <p v-if="error" class="app-alert-error whitespace-pre-line" role="alert">{{ error }}</p>
     <p v-if="notice" class="text-sm text-emerald-700 dark:text-emerald-400" role="status">{{ notice }}</p>
 
@@ -445,8 +448,12 @@ onMounted(loadAccounts)
               <span v-if="account.status"> · {{ account.status }}</span>
             </p>
             <p class="mt-1 text-xs text-muted-foreground">
-              {{ t(`accountMonitor.inputMethod.${account.input_method}`) }}
-              <span v-if="account.source"> · {{ account.source }}</span>
+              <template v-if="account.source === 'panzhi:web:v1'">
+                {{ t('accountMonitor.collection.title') }}
+                <span v-if="account.first_seen_at"> · {{ t('accountMonitor.collection.firstSeen', { time: formatDateTime(account.first_seen_at) }) }}</span>
+              </template>
+              <template v-else>{{ t(`accountMonitor.inputMethod.${account.input_method}`) }}</template>
+              <span v-if="account.source && account.source !== 'panzhi:web:v1'"> · {{ account.source }}</span>
               <span v-if="account.updated_at"> · {{ formatDateTime(account.updated_at, { dateStyle: 'short' }) }}</span>
             </p>
           </div>

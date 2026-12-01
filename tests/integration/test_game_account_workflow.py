@@ -7,7 +7,6 @@ from types import SimpleNamespace
 
 import pytest
 from fastapi.testclient import TestClient
-from starlette.datastructures import State
 
 from src.api import auth
 from src.app import app
@@ -27,7 +26,6 @@ CREDENTIALS = {"username": "workflow-admin", "password": "workflow-password"}
 def account_client(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     monkeypatch.setenv("APP_DATABASE_FILE", str(tmp_path / "app.sqlite3"))
-    monkeypatch.setattr(app, "state", State({"auth_sessions": {}}))
     monkeypatch.setattr(
         auth,
         "get_settings",
@@ -66,6 +64,33 @@ def _evaluate(client, plan, account):
     payload = _post(client, f"{PLANS}/{plan['id']}/evaluate", {"account_id": account["id"]})
     assert len(payload["items"]) == 1
     return payload["items"][0]
+
+
+def test_skin_catalog_uses_latest_listings_and_matches_legacy_panzhi_spelling(account_client):
+    client = account_client
+    endpoint = f"{ACCOUNTS}/skin-catalog"
+    assert client.get(endpoint).status_code == 401
+    _login(client)
+    old = {"platform": "panzhi", "platform_item_id": "first", "source": "panzhi:web:v1",
+           "skins": [{"name": "英雄甲_皮肤甲 英雄乙_皮肤乙", "quality": "荣耀皮肤"}]}
+    account = _post(client, ACCOUNTS, old)
+    # The first listing is older than the selector's original 100-account page.
+    rows = [{"platform": "pangxie", "platform_item_id": str(i),
+             "skins": [{"name": "皮肤丙", "quality": "无双皮肤"}]} for i in range(101)]
+    _post(client, f"{ACCOUNTS}/import", {"format": "json", "content": json.dumps(rows)})
+    older = _post(client, ACCOUNTS, {"platform": "pangxie", "platform_item_id": "change",
+                                    "skins": [{"name": "旧皮肤", "quality": "史诗"}]})
+    _post(client, ACCOUNTS, {"platform": "pangxie", "platform_item_id": "change",
+                             "skins": [{"name": "新皮肤", "quality": "史诗"}]})
+    def catalog():
+        return {g["quality"]: g["names"] for g in client.get(endpoint).json()}
+    assert catalog() == {"荣耀典藏": ["皮肤乙", "皮肤甲"], "无双": ["皮肤丙"], "史诗": ["新皮肤"]}
+    plan = _create_plan(client, "典藏皮肤", {"type": "and", "children": [
+        _condition("skins", "all_of", ["皮肤甲", "皮肤乙"]), _condition("skin_qualities", "in", ["荣耀典藏"]),
+    ]})
+    assert _evaluate(client, plan, account)["result"] == "match"
+    assert client.delete(f"{ACCOUNTS}/{older['id']}").status_code == 204
+    assert "史诗" not in catalog()
 
 
 def test_task_plans_match_same_account_independently_and_version_results(account_client):

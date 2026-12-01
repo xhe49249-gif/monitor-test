@@ -57,6 +57,16 @@ def list_game_accounts(
     return AccountPage(items=accounts, total=total)
 
 
+class SkinCatalogGroup(BaseModel):
+    quality: str | None
+    names: list[str]
+
+
+@router.get("/skin-catalog", response_model=list[SkinCatalogGroup])
+def skin_catalog():
+    return repository.list_skin_catalog()
+
+
 @router.post("/search", response_model=AccountPage)
 def search_account_list(request: AccountSearchRequest):
     accounts, total = search_game_accounts(

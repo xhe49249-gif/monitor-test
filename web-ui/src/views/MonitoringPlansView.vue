@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import { Bell, ListFilter, Play, Plus } from 'lucide-vue-next'
 import { useI18n } from 'vue-i18n'
 import { getAllTasks } from '@/api/tasks'
@@ -7,13 +7,17 @@ import {
   archiveMonitoringPlan, evaluateMonitoringPlan, getRuleFields, listGameAccounts, listMonitoringPlans,
   listPlanMatches, listPlanVersions, saveMonitoringPlan,
 } from '@/api/accountMonitor'
+import { useAuth } from '@/composables/useAuth'
+import { emptyPlanFilters, filtersToRule, restorePlanFilters, ruleToFilters } from '@/lib/planFilters'
+import { splitTerms } from '@/lib/gameAccountFilters'
+import CurrentPlanCandidates from '@/components/CurrentPlanCandidates.vue'
+import PlanQuickFilters from '@/components/PlanQuickFilters.vue'
 import AccountRuleEditor from '@/components/AccountRuleEditor.vue'
 import AccountNotificationPanel from '@/components/AccountNotificationPanel.vue'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { formatDateTime } from '@/i18n'
-import { newAccountCondition } from '@/lib/accountRuleEditor'
 import type { Task } from '@/types/task'
 import type {
   AccountRule, GameAccount, MatchOutcome, MatchPage, MonitoringPlan, PlanVersion, RuleField, UnknownPolicy,
@@ -45,6 +49,92 @@ const name = ref('')
 const taskId = ref<number | null>(null)
 const unknownPolicy = ref<UnknownPolicy>('review')
 const rule = ref<AccountRule | null>(null)
+const quickFilters = ref(emptyPlanFilters())
+const preferredSkins = ref('')
+const preferredNames = computed(() => [...new Set(splitTerms(preferredSkins.value))])
+const editorMode = ref<'quick' | 'advanced'>('quick')
+const submittedRule = computed(() => {
+  const current = editorMode.value === 'quick' ? filtersToRule(quickFilters.value) : rule.value
+  return current?.type === 'and' && !current.children.length ? null : current
+})
+const canUseQuick = computed(() => editorMode.value === 'quick' || (rule.value && ruleToFilters(rule.value) !== null))
+const { username } = useAuth()
+const draftFlags = reactive<Record<string, boolean>>({})
+const draftError = ref(false)
+const originalDraft = ref('')
+const draftVersion = ref<number | null>(null)
+const versionChanged = computed(() => editedId.value !== null && draftVersion.value !== plans.value.find(p => p.id === editedId.value)?.version)
+let lastStored: string | null = null
+
+function draftKey(id: number | null) {
+  return `monitor:plan-draft:v1:${encodeURIComponent(username.value ?? '')}:${id ?? 'new'}`
+}
+
+function readDraft(id: number | null) {
+  const key = draftKey(id)
+  try {
+    const raw = localStorage.getItem(key)
+    draftFlags[key] = !!raw
+    return raw
+  } catch {
+    draftError.value = true
+    return null
+  }
+}
+
+function clearDraft(id: number | null, expected: string | null) {
+  const key = draftKey(id)
+  try {
+    if (localStorage.getItem(key) === expected) localStorage.removeItem(key)
+    draftFlags[key] = localStorage.getItem(key) !== null
+  } catch { draftError.value = true }
+}
+
+const draftText = computed(() => JSON.stringify({
+  name: name.value, taskId: taskId.value, preferredSkins: preferredSkins.value, policy: unknownPolicy.value, version: draftVersion.value,
+  ...(editorMode.value === 'quick' ? { mode: 'quick', filters: quickFilters.value } : { mode: 'advanced', rule: rule.value }),
+}))
+
+watch(draftText, text => {
+  if (!editorOpen.value) return
+  if (text === originalDraft.value) {
+    clearDraft(editedId.value, lastStored)
+    lastStored = null
+    return
+  }
+  const key = draftKey(editedId.value)
+  try {
+    localStorage.setItem(key, text)
+    lastStored = text
+    draftFlags[key] = true
+    draftError.value = false
+  } catch { draftError.value = true }
+}, { flush: 'sync' })
+
+function onStorage(event: StorageEvent) {
+  if (event.key === null || event.key === draftKey(null)) readDraft(null)
+  for (const plan of plans.value) if (event.key === null || event.key === draftKey(plan.id)) readDraft(plan.id)
+}
+
+function switchMode() {
+  if (editorMode.value === 'quick') {
+    rule.value = filtersToRule(quickFilters.value)
+    editorMode.value = 'advanced'
+  } else if (rule.value) {
+    const filters = ruleToFilters(rule.value)
+    if (filters) {
+      quickFilters.value = filters
+      editorMode.value = 'quick'
+    }
+  }
+}
+
+function discardDraft() {
+  if (!window.confirm(t('accountMonitor.confirmDiscard'))) return
+  clearDraft(editedId.value, lastStored)
+  editorOpen.value = false
+}
+
 const editorError = ref('')
 const saving = ref(false)
 const archiveOpen = ref(false)
@@ -97,6 +187,8 @@ async function load() {
       listMonitoringPlans(), getRuleFields(), getAllTasks(), listGameAccounts(0, 100),
     ])
     plans.value = savedPlans
+    readDraft(null)
+    for (const plan of savedPlans) readDraft(plan.id)
     fields.value = allowedFields.fields
     tasks.value = savedTasks
     accounts.value = savedAccounts.items
@@ -114,23 +206,55 @@ function editPlan(plan: MonitoringPlan | null) {
   name.value = plan?.name ?? ''
   taskId.value = plan?.task_id ?? null
   unknownPolicy.value = plan?.unknown_policy ?? 'review'
-  rule.value = plan ? JSON.parse(JSON.stringify(plan.rule)) : { type: 'and', children: [newAccountCondition(fields.value[0])] }
+  preferredSkins.value = (plan?.preferred_skins ?? []).join('，')
+  rule.value = plan?.rule ? JSON.parse(JSON.stringify(plan.rule)) : { type: 'and', children: [] }
+  const filters = ruleToFilters(rule.value!)
+  quickFilters.value = filters ?? emptyPlanFilters()
+  editorMode.value = filters ? 'quick' : 'advanced'
+  draftVersion.value = plan?.version ?? null
+  originalDraft.value = draftText.value
+  draftError.value = false
+  lastStored = readDraft(editedId.value)
+  if (lastStored) {
+    try {
+      const draft = JSON.parse(lastStored)
+      if (draft.mode === 'quick') {
+        const restored = restorePlanFilters(draft.filters)
+        filtersToRule(restored)
+        quickFilters.value = restored
+      } else if (draft.mode === 'advanced' && draft.rule?.type) {
+        rule.value = draft.rule
+      } else throw new Error('invalid draft')
+      if (typeof draft.preferredSkins === 'string') preferredSkins.value = draft.preferredSkins
+      editorMode.value = draft.mode
+      name.value = draft.name
+      taskId.value = draft.taskId
+      unknownPolicy.value = draft.policy
+      draftVersion.value = draft.version
+    } catch { draftError.value = true }
+  }
   editorError.value = ''
   editorOpen.value = true
 }
 
 async function savePlan() {
-  if (!rule.value || !name.value.trim()) return
+  if (saving.value || !name.value.trim()) return
+  if (!submittedRule.value && !preferredNames.value.length) {
+    editorError.value = t('accountMonitor.needCondition')
+    return
+  }
   saving.value = true
   editorError.value = ''
   try {
     const saved = await saveMonitoringPlan({
-      name: name.value.trim(), task_id: taskId.value, unknown_policy: unknownPolicy.value, rule: rule.value,
+      name: name.value.trim(), task_id: taskId.value, unknown_policy: unknownPolicy.value,
+      rule: submittedRule.value, preferred_skins: preferredNames.value,
     }, editedId.value)
     const index = plans.value.findIndex((plan) => plan.id === saved.id)
     if (index === -1) plans.value.push(saved)
     else plans.value[index] = saved
     editorOpen.value = false
+    clearDraft(editedId.value, lastStored)
     notice.value = t('accountMonitor.completed')
     await choosePlan(saved.id)
   } catch (err) {
@@ -146,6 +270,7 @@ async function archivePlan() {
   archiving.value = true
   try {
     await archiveMonitoringPlan(id)
+    clearDraft(id, readDraft(id))
     plans.value = plans.value.filter((plan) => plan.id !== id)
     selectedId.value = null
     versions.value = []
@@ -188,7 +313,11 @@ function runPlan() {
   return showMatches('run', 0, text ? Number(text) : null)
 }
 
-onMounted(load)
+onMounted(() => {
+  window.addEventListener('storage', onStorage)
+  void load()
+})
+onUnmounted(() => window.removeEventListener('storage', onStorage))
 </script>
 
 <template>
@@ -200,7 +329,7 @@ onMounted(load)
       </div>
       <div class="flex flex-wrap gap-2">
         <Button variant="outline" @click="notificationOpen = true"><Bell />{{ t('accountMonitor.notifications.title') }}</Button>
-        <Button :disabled="!fields.length || loading" @click="editPlan(null)"><Plus />{{ t('accountMonitor.addPlan') }}</Button>
+        <Button :disabled="!fields.length || loading" @click="editPlan(null)"><Plus />{{ t(draftFlags[draftKey(null)] ? 'accountMonitor.continueDraft' : 'accountMonitor.addPlan') }}</Button>
       </div>
     </header>
     <p v-if="error" class="app-alert-error whitespace-pre-line" role="alert">{{ error }}</p>
@@ -237,7 +366,7 @@ onMounted(load)
               </p>
             </div>
             <div class="flex flex-wrap gap-2">
-              <Button variant="outline" size="sm" @click="editPlan(selectedPlan)">{{ t('common.edit') }}</Button>
+              <Button variant="outline" size="sm" @click="editPlan(selectedPlan)">{{ t(draftFlags[draftKey(selectedPlan.id)] ? 'accountMonitor.continueDraft' : 'common.edit') }}</Button>
               <Button variant="ghost" size="sm" class="text-destructive" @click="archiveOpen = true">{{ t('accountMonitor.archivePlan') }}</Button>
             </div>
           </div>
@@ -262,12 +391,14 @@ onMounted(load)
                   {{ t('accountMonitor.version', { version: version.version }) }} · {{ t(`accountMonitor.policy.${version.unknown_policy}`) }}
                   <span v-if="version.version === selectedPlan.version" class="ml-2 rounded bg-primary/10 px-1.5 py-0.5 text-xs text-primary">{{ t('accountMonitor.currentVersion') }}</span>
                 </summary>
-                <pre class="mt-2 max-h-60 overflow-auto rounded-md bg-muted p-2 text-xs">{{ JSON.stringify(version.rule, null, 2) }}</pre>
+                <p v-if="version.preferred_skins.length" class="mt-2 text-sm">{{ t('accountMonitor.preferredSkins') }} · {{ version.preferred_skins.join('、') }}</p>
+                <pre v-if="version.rule" class="mt-2 max-h-60 overflow-auto rounded-md bg-muted p-2 text-xs">{{ JSON.stringify(version.rule, null, 2) }}</pre>
               </details>
             </div>
           </details>
         </section>
 
+        <CurrentPlanCandidates :plan-id="selectedPlan.id" :version="selectedPlan.version" />
         <section class="app-surface space-y-3 p-4 sm:p-5">
           <header class="flex flex-wrap items-center justify-between gap-2">
             <h2 class="flex items-center gap-2 font-semibold"><ListFilter class="size-4 text-primary" />{{ t(mode === 'run' ? 'accountMonitor.runResults' : 'accountMonitor.matchHistory') }}</h2>
@@ -286,10 +417,12 @@ onMounted(load)
                 {{ t('accountMonitor.version', { version: match.version }) }} · {{ t(`accountMonitor.truth.${match.truth}`) }}
                 <span v-if="match.evaluated_at"> · {{ formatDateTime(match.evaluated_at, { dateStyle: 'short', timeStyle: 'short' }) }}</span>
               </p>
-              <details v-if="match.reasons.length" class="text-sm">
+              <p v-for="pref in match.reasons.filter(r => r.field === 'preferred_skins')" :key="pref.path"
+                class="text-xs" :class="pref.truth === 'true' ? 'font-medium text-emerald-700 dark:text-emerald-300' : 'text-muted-foreground'">{{ pref.message }}</p>
+              <details v-if="match.reasons.some(r => r.field !== 'preferred_skins')" class="text-sm">
                 <summary class="cursor-pointer text-primary">{{ t('accountMonitor.reasons') }}</summary>
                 <ul class="mt-2 space-y-1 border-l-2 pl-3">
-                  <li v-for="reason in match.reasons" :key="reason.path" class="break-words text-xs">
+                  <li v-for="reason in match.reasons.filter(r => r.field !== 'preferred_skins')" :key="reason.path" class="break-words text-xs">
                     <span class="font-medium">{{ t(`accountMonitor.truth.${reason.truth}`) }}</span>
                     <span v-if="reason.field"> · {{ ruleFieldLabel(reason.field) }}</span>
                     <span class="text-muted-foreground"> · {{ reason.message }}</span>
@@ -309,11 +442,12 @@ onMounted(load)
       </div>
     </div>
 
-    <Dialog v-model:open="editorOpen">
+    <Dialog :open="editorOpen" @update:open="(open) => { if (!saving) editorOpen = open }">
       <DialogContent class="max-h-[calc(100dvh-2rem)] w-[calc(100%-2rem)] max-w-3xl overflow-y-auto rounded-xl">
         <DialogHeader>
           <DialogTitle>{{ t(editedId === null ? 'accountMonitor.addPlan' : 'accountMonitor.editPlan') }}</DialogTitle>
-          <DialogDescription>{{ t('accountMonitor.plansDescription') }}</DialogDescription>
+          <DialogDescription>{{ t(draftError ? 'accountMonitor.draftUnavailable' : 'accountMonitor.draftHint') }}</DialogDescription>
+          <p v-if="versionChanged" class="text-sm text-amber-700">{{ t('accountMonitor.draftVersionChanged') }}</p>
         </DialogHeader>
         <form class="space-y-4" @submit.prevent="savePlan">
           <p v-if="editorError" class="app-alert-error whitespace-pre-line" role="alert">{{ editorError }}</p>
@@ -337,11 +471,25 @@ onMounted(load)
             </label>
           </fieldset>
           <fieldset :disabled="saving" class="min-w-0 space-y-2">
-            <legend class="mb-2 font-semibold">{{ t('accountMonitor.rules') }}</legend>
-            <AccountRuleEditor v-if="rule" v-model="rule" :fields="fields" />
+            <legend class="font-semibold">{{ t('accountMonitor.rules') }}</legend>
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <p class="text-xs text-muted-foreground">{{ t(editorMode === 'quick' ? 'accountMonitor.quickHint' : 'accountMonitor.advancedHint') }}</p>
+              <Button type="button" size="sm" variant="outline" :disabled="!canUseQuick" @click="switchMode">
+                {{ t(editorMode === 'quick' ? 'accountMonitor.advancedMode' : 'accountMonitor.quickMode') }}
+              </Button>
+            </div>
+            <PlanQuickFilters v-if="editorMode === 'quick'" v-model="quickFilters" v-model:preferred-skins="preferredSkins" />
+            <template v-else-if="rule">
+              <AccountRuleEditor v-model="rule" :fields="fields" />
+              <label class="block text-sm">{{ t('accountMonitor.preferredSkins') }}
+                <textarea v-model="preferredSkins" class="mt-1 w-full rounded-md border bg-background p-2" :placeholder="t('accountMonitor.filterTermsHint')" />
+              </label>
+            </template>
+            <p v-if="preferredNames.length && !submittedRule" class="text-sm text-muted-foreground">{{ t('accountMonitor.preferencesOnly') }}</p>
           </fieldset>
           <DialogFooter>
-            <Button type="button" variant="outline" :disabled="saving" @click="editorOpen = false">{{ t('common.cancel') }}</Button>
+            <Button v-if="draftFlags[draftKey(editedId)]" type="button" variant="ghost" :disabled="saving" @click="discardDraft">{{ t('accountMonitor.discardDraft') }}</Button>
+            <Button type="button" variant="outline" :disabled="saving" @click="editorOpen = false">{{ t('accountMonitor.closeEditor') }}</Button>
             <Button type="submit" :disabled="saving">{{ t(saving ? 'common.saving' : 'common.save') }}</Button>
           </DialogFooter>
         </form>

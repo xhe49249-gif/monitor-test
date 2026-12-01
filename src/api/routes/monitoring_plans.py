@@ -4,6 +4,7 @@ from fastapi import APIRouter, HTTPException, Query, Response
 
 from src.domain.models.account_rule import (
     RULE_FIELDS,
+    CurrentCandidates,
     EvaluateMonitoringPlanInput,
     MonitoringPlan,
     MonitoringPlanInput,
@@ -12,7 +13,7 @@ from src.domain.models.account_rule import (
     RuleFieldsResponse,
 )
 from src.infrastructure.persistence import monitoring_plan_repository as plans
-from src.services.monitoring_plan_service import EvaluationTargetNotFound, evaluate_monitoring_plan
+from src.services.monitoring_plan_service import EvaluationTargetNotFound, evaluate_monitoring_plan, current_candidates
 
 
 router = APIRouter(prefix="/api/monitoring-plans", tags=["monitoring-plans"])
@@ -69,6 +70,14 @@ def list_monitoring_plan_versions(plan_id: int) -> list[MonitoringPlanVersion]:
     if versions is None:
         raise HTTPException(status_code=404, detail=PLAN_NOT_FOUND)
     return versions
+
+
+@router.get("/{plan_id}/candidates")
+def get_candidates(plan_id: int, offset: int = Query(0, ge=0), limit: int = Query(25, ge=1, le=100)) -> CurrentCandidates:
+    try:
+        return current_candidates(plan_id, offset, limit)
+    except EvaluationTargetNotFound as exc:
+        raise HTTPException(status_code=404, detail=PLAN_NOT_FOUND) from exc
 
 
 @router.post("/{plan_id}/evaluate")

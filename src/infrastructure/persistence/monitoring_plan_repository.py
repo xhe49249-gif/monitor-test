@@ -27,7 +27,7 @@ class InvalidTaskAssignment(ValueError):
 
 _SELECT_PLAN = """
     SELECT p.id, p.name, p.task_id, p.version, p.created_at, p.updated_at,
-           v.unknown_policy, v.rule_json
+           v.unknown_policy, v.rule_json, v.preferred_skins_json
     FROM monitoring_plans p
     JOIN monitoring_plan_versions v ON v.plan_id = p.id AND v.version = p.version
     WHERE p.archived_at IS NULL
@@ -47,12 +47,13 @@ def _now() -> str:
 
 
 def _dump_rule(plan: MonitoringPlanInput) -> str:
-    return json.dumps(plan.rule.model_dump(mode="json"), ensure_ascii=False, sort_keys=True)
+    return json.dumps(plan.rule.model_dump(mode="json") if plan.rule is not None else None, ensure_ascii=False, sort_keys=True)
 
 
 def _rule_row_values(row: sqlite3.Row) -> dict:
     values = dict(row)
     values["rule"] = json.loads(values.pop("rule_json"))
+    values["preferred_skins"] = json.loads(values.pop("preferred_skins_json"))
     return values
 
 
@@ -111,10 +112,10 @@ def _save_version(
 ) -> None:
     conn.execute(
         """
-        INSERT INTO monitoring_plan_versions(plan_id, version, unknown_policy, rule_json, created_at)
-        VALUES (?, ?, ?, ?, ?)
+        INSERT INTO monitoring_plan_versions(plan_id, version, unknown_policy, rule_json, preferred_skins_json, created_at)
+        VALUES (?, ?, ?, ?, ?, ?)
         """,
-        (plan_id, version, plan.unknown_policy, rule_json, timestamp),
+        (plan_id, version, plan.unknown_policy, rule_json, json.dumps(plan.preferred_skins, ensure_ascii=False), timestamp),
     )
 
 
@@ -143,7 +144,10 @@ def update_plan(plan_id: int, plan: MonitoringPlanInput) -> MonitoringPlan | Non
         timestamp = _now()
         version = existing.version
         rule_json = _dump_rule(plan)
-        if existing.unknown_policy != plan.unknown_policy or _dump_rule(existing) != rule_json:
+        if "preferred_skins" not in plan.model_fields_set:
+            plan = plan.model_copy(update={"preferred_skins": existing.preferred_skins})
+        if (existing.unknown_policy != plan.unknown_policy or _dump_rule(existing) != rule_json
+                or existing.preferred_skins != plan.preferred_skins):
             version += 1
             _save_version(conn, plan_id, version, plan, rule_json, timestamp)
         conn.execute(
@@ -172,7 +176,7 @@ def list_versions(plan_id: int) -> list[MonitoringPlanVersion] | None:
     with sqlite_connection() as conn:
         rows = conn.execute(
             """
-            SELECT plan_id, version, unknown_policy, rule_json, created_at
+            SELECT plan_id, version, unknown_policy, rule_json, preferred_skins_json, created_at
             FROM monitoring_plan_versions WHERE plan_id = ? ORDER BY version DESC
             """,
             (plan_id,),

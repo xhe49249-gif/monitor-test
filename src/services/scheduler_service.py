@@ -9,6 +9,7 @@ from typing import List
 from src.core.cron_utils import build_cron_trigger
 from src.domain.models.task import Task
 from src.services.process_service import ProcessService
+from src.services.panzhi_collection import collect_scheduled as collect_panzhi
 
 
 class SchedulerService:
@@ -52,7 +53,14 @@ class SchedulerService:
     async def reload_jobs(self, tasks: List[Task]):
         """重新加载所有定时任务"""
         print("正在重新加载定时任务...")
-        self.scheduler.remove_all_jobs()
+        for job in self.scheduler.get_jobs():
+            if job.id.startswith("task_"):
+                job.remove()
+        if self.scheduler.get_job("panzhi_collection") is None:
+            self.scheduler.add_job(
+                collect_panzhi, "interval", seconds=30, kwargs={"scheduled": True},
+                id="panzhi_collection", max_instances=1, coalesce=True,
+            )
 
         for task in tasks:
             if task.id is not None and task.enabled and task.keyword_rules and task.cron:

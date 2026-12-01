@@ -23,6 +23,7 @@ from src.api.routes import (
     game_accounts,
     monitoring_plans,
     account_notifications,
+    panzhi_collection,
 )
 from src.api.dependencies import (
     set_process_service,
@@ -113,7 +114,7 @@ app = FastAPI(
 install_authentication(app)
 for routes in (
     tasks, dashboard, logs, settings, results, login_state, accounts, game_accounts, monitoring_plans,
-    account_notifications,
+    account_notifications, panzhi_collection,
 ):
     app.include_router(routes.router, dependencies=[Depends(require_authentication)])
 app.include_router(websocket.router)

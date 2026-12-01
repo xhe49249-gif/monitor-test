@@ -12,7 +12,7 @@ from src.infrastructure.persistence.account_notification_repository import (
 )
 from src.infrastructure.persistence.game_account_repository import get_account_before_import
 from src.infrastructure.persistence.monitoring_plan_repository import has_matching_history, list_plans, save_match
-from src.services.account_rule_engine import evaluate_account_rule
+from src.services.account_rule_engine import evaluate_plan_account
 
 
 _PLATFORMS = {"panzhi": "盼之", "pangxie": "螃蟹账号"}
@@ -109,7 +109,7 @@ def _queue(
         f"当前段位 · {_display(account.current_rank)}",
         f"筛选方案 · {plan.name}",
         *details,
-        *(reason.message for reason in reasons if reason.field == "skins"),
+        *(reason.message for reason in reasons if reason.field in ("skins", "preferred_skins")),
     ]
     if change is not None:
         amount, percent = change
@@ -123,14 +123,18 @@ def _queue(
     )
 
 
-def evaluate_saved_accounts(conn: sqlite3.Connection, input_id: int, accounts: Sequence[GameAccount]) -> None:
+def evaluate_saved_accounts(
+    conn: sqlite3.Connection, input_id: int, accounts: Sequence[GameAccount], *,
+    notify: bool = True, match_all_plans: bool = False,
+) -> None:
     """Record evaluations and events in the transaction that writes the observations."""
-    if not get_global_settings(conn=conn).enabled:
+    notifications_enabled = get_global_settings(conn=conn).enabled
+    if not notifications_enabled and not match_all_plans:
         return
     active = []
     for plan in list_plans(conn=conn):
-        settings = get_plan_settings(plan.id, conn=conn)
-        if settings.enabled:
+        settings = get_plan_settings(plan.id, conn=conn) if notifications_enabled else None
+        if match_all_plans or (settings and settings.enabled):
             active.append((plan, settings))
     if not active:
         return
@@ -141,10 +145,10 @@ def evaluate_saved_accounts(conn: sqlite3.Connection, input_id: int, accounts: S
         previous = get_account_before_import(conn, account, input_id)
         change = _price_change(previous.price if previous else None, account.price)
         for plan, settings in active:
-            was_matched = has_matching_history(conn, plan.id, account.id)
-            truth, result, reasons = evaluate_account_rule(plan.rule, account, plan.unknown_policy)
+            was_matched = bool(settings and settings.enabled and has_matching_history(conn, plan.id, account.id))
+            truth, result, reasons = evaluate_plan_account(plan, account)
             save_match(conn, plan, account, truth, result, reasons)
-            if result != "match":
+            if not notify or not settings or not settings.enabled or result != "match":
                 continue
             if settings.notify_first_match and not was_matched:
                 _queue(conn, plan, account, previous, reasons, "first_match", "first", change)

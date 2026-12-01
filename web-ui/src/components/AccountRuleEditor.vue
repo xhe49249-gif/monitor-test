@@ -1,10 +1,11 @@
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { Plus, Trash2 } from 'lucide-vue-next'
 import { useI18n } from 'vue-i18n'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Textarea } from '@/components/ui/textarea'
+import { splitTerms } from '@/lib/gameAccountFilters'
 import { emptyRuleValue, newAccountCondition } from '@/lib/accountRuleEditor'
 import type { AccountRule, RuleField, RuleOperator, RuleScalar, RuleValue } from '@/types/accountMonitor'
 
@@ -24,6 +25,10 @@ const condition = computed(() => node.value.type === 'condition' ? node.value : 
 const field = computed(() => props.fields.find((candidate) => candidate.name === condition.value?.field))
 const listValues = computed(() => Array.isArray(condition.value?.value) ? condition.value.value : [])
 const valueListText = computed(() => listValues.value.join('\n'))
+const typedChoices = ref(valueListText.value)
+watch(valueListText, value => {
+  if (splitTerms(typedChoices.value).join('\n') !== value) typedChoices.value = value
+})
 const scalarValue = computed(() => {
   const value = condition.value?.value
   return typeof value === 'number' || typeof value === 'string' ? value : ''
@@ -97,9 +102,9 @@ function setBound(side: 'min' | 'max', value: string | number) {
   setValue({ ...rangeValue.value, [side]: String(value).trim() || null })
 }
 
-function setValues(event: Event) {
-  const text = (event.target as HTMLTextAreaElement).value
-  const values = text.split(/[,，\n]/).map((value) => value.trim()).filter(Boolean)
+function setValues(text: string | number) {
+  typedChoices.value = String(text)
+  const values = splitTerms(typedChoices.value)
   if (values.join('\n') !== valueListText.value) setValue(values)
 }
 
@@ -189,10 +194,10 @@ function toggleValue(value: RuleScalar) {
         <label class="block space-y-1 text-sm font-medium">
           <span>{{ t('accountMonitor.ruleValue') }}</span>
           <Textarea
-            :model-value="valueListText"
+            :model-value="typedChoices"
             :placeholder="t(field?.name === 'skins' ? 'accountMonitor.skinValuesHint' : 'accountMonitor.valuesHint')"
             rows="2"
-            @change="setValues"
+            @update:model-value="setValues"
           />
         </label>
         <div v-if="suggestedOptions[condition.field]" class="flex flex-wrap gap-2">

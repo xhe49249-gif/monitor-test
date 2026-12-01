@@ -223,7 +223,7 @@ cd web-ui && npm run build
 <summary>点击展开认证说明</summary>
 
 - Web UI 当前使用登录页收集账号密码，并通过 `POST /auth/status` 校验。
-- 管理 API 和 WebSocket 使用服务端会话及 HttpOnly Cookie，会话到期或应用重启后需重新登录。
+- 登录状态保存在本机 SQLite 数据库中，浏览器通过 HttpOnly Cookie 保持登录。正常使用时会自动续期，关闭浏览器或重启应用后仍然有效。主动退出、清除网站数据或更改管理账号密码后需要重新登录。
 - 默认账号密码为 `admin/admin123`，生产环境请务必修改。
 
 </details>
