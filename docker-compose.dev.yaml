@@ -1,0 +1,16 @@
+services:
+  app:
+    build: .
+    container_name: ai-goofish-monitor-app
+    init: true
+    ports:
+      - "127.0.0.1:${SERVER_PORT:-8000}:${SERVER_PORT:-8000}"
+    env_file:
+      - .env
+    environment:
+      SERVER_HOST: 0.0.0.0
+      SERVER_PORT: ${SERVER_PORT:-8000}
+    volumes:
+      - .:/app
+      - /app/dist
+    restart: unless-stopped

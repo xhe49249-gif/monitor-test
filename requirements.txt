@@ -1,0 +1,13 @@
+python-dotenv
+playwright
+requests
+fastapi
+uvicorn[standard]
+pydantic-settings
+aiofiles
+python-socks
+apscheduler
+httpx[socks]
+pytest
+pytest-asyncio
+coverage
