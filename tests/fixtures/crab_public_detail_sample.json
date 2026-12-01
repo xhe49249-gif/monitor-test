@@ -1,0 +1,87 @@
+{
+  "schema": "crab_public_detail_sample_v1",
+  "source_url": "https://www.pxb7.com/product/2536123685438431400/1",
+  "raw": {
+    "path_item_id": "2536123685438431400",
+    "public_display_code": "WKILS1224",
+    "summary_excerpt": "【WKILS1224】 典藏13 传说56 史诗185 限定212 英雄133 皮肤532 稀有英雄11 贵族9级 总场次26684 皮肤价值:654502 可排位",
+    "price_text": "￥6014",
+    "coupon_text": null,
+    "description_tags": ["手Q123区", "QQ苹果", "非凡王者"],
+    "published_at_text": "3分钟内发布",
+    "purchase_control_text": "立即购买",
+    "report_summary": {
+      "段位": "非凡王者",
+      "等级": "贵族9级",
+      "英雄数量": 133,
+      "皮肤数量": 532,
+      "传说皮肤数量": 56,
+      "无双皮肤数量": 0,
+      "典藏皮肤数量": 13,
+      "珍品传说数量": 0
+    },
+    "skin_group_filter": "已拥有",
+    "skin_groups": [
+      {
+        "category": "荣耀典藏",
+        "display_count": "13 /20",
+        "owned": 13,
+        "catalog_total": 20,
+        "skin_examples": [
+          {"hero": "孙悟空", "name": "全息碎影"},
+          {"hero": "武则天", "name": "倪克斯神谕"}
+        ]
+      },
+      {
+        "category": "珍宝阁",
+        "display_count": "3 /8",
+        "owned": 3,
+        "catalog_total": 8,
+        "skin_examples": [{"hero": "姬小满", "name": "妄想食味"}]
+      },
+      {
+        "category": "传说皮肤",
+        "display_count": "56 /149",
+        "owned": 56,
+        "catalog_total": 149,
+        "skin_examples": [
+          {"hero": "孙尚香", "name": "异界灵契"},
+          {"hero": "鲁班七号", "name": "寅虎瑞焰"},
+          {"hero": "马超", "name": "无双飞将"}
+        ]
+      },
+      {"category": "赛季限定", "display_count": "45 /45", "owned": 45, "catalog_total": 45},
+      {"category": "战令限定", "display_count": "45 /70", "owned": 45, "catalog_total": 70},
+      {
+        "category": "史诗皮肤",
+        "display_count": "184 /295",
+        "owned": 184,
+        "catalog_total": 295,
+        "skin_examples": [
+          {"hero": "亚瑟", "name": "旅行日记"},
+          {"hero": "鲁班七号", "name": "蔬乡物语"}
+        ]
+      },
+      {"category": "勇者皮肤", "display_count": "199 /263", "owned": 199, "catalog_total": 263},
+      {"category": "其他皮肤", "display_count": "85 /85", "owned": 85, "catalog_total": 85}
+    ]
+  },
+  "normalized_example": {
+    "platform": "pangxie",
+    "platform_item_id": "2536123685438431400",
+    "title": "【WKILS1224】 典藏13 传说56 史诗185 限定212",
+    "price": "6014",
+    "server": "qq",
+    "os": "ios",
+    "epic_count": null,
+    "status": null,
+    "skins_complete": false
+  },
+  "observations": {
+    "epic_count_conflict": {"summary": 185, "report_group": 184, "normalized": null},
+    "coupon_amount": null,
+    "explicitly_labeled_sale_status": null,
+    "page_skin_list_complete": null,
+    "sample_skins_are_excerpt": true
+  }
+}

@@ -37,7 +37,11 @@ export async function http(url: string, options: FetchOptions = {}) {
 
   if (!response.ok) {
     const errorData = await response.json().catch(() => ({}))
-    throw new Error(errorData.detail || `HTTP error! status: ${response.status}`)
+    const detail = errorData.detail
+    const message = Array.isArray(detail)
+      ? detail.map(({ loc, msg }) => [Array.isArray(loc) && loc.slice(1).join('.'), msg].filter(Boolean).join(' · ')).join('\n')
+      : (typeof detail === 'string' ? detail : '')
+    throw new Error(message || `HTTP error! status: ${response.status}`)
   }
 
   // Handle 204 No Content

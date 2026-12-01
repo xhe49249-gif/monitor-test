@@ -57,6 +57,12 @@ export interface NotificationTestResponse {
   }>
 }
 
+export interface BarkTestResult {
+  tested_at: string
+  success: boolean
+  message: string
+}
+
 export interface RotationSettings {
   ACCOUNT_ROTATION_ENABLED?: boolean
   ACCOUNT_ROTATION_MODE?: string
@@ -116,6 +122,14 @@ export async function testNotificationSettings(
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(payload)
   })
+}
+
+export async function getLatestBarkTest(): Promise<{ latest: BarkTestResult | null }> {
+  return await http('/api/settings/notifications/bark/test')
+}
+
+export async function sendBarkTest(): Promise<BarkTestResult> {
+  return await http('/api/settings/notifications/bark/test', { method: 'POST' })
 }
 
 export async function getRotationSettings(): Promise<RotationSettings> {

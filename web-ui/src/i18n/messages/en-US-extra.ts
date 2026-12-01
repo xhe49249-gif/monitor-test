@@ -201,7 +201,7 @@ const enUSExtra = {
     clear: 'Clear',
     test: 'Test',
     testThisChannel: 'Test This Channel',
-    testAll: 'Test All Enabled Channels',
+    testAll: 'Test Other Channels',
     save: 'Save Notification Settings',
     footerHint: 'Saving submits only changed fields. Clear actions explicitly remove the related channel configuration.',
     secretPlaceholder: 'Leave blank to keep the current value, or enter a new value to overwrite it',
@@ -213,6 +213,13 @@ const enUSExtra = {
     bark: {
       description: 'The URL contains a device key and is intentionally hidden.',
       configuredHint: 'A sensitive value is configured and hidden on this page.',
+      sendTest: 'Send test notification',
+      saveBeforeTest: 'Save the Bark address before sending a test notification.',
+      testHint: 'This sends one test notification to the iPhone associated with the saved Bark address.',
+      accepted: 'Bark accepted the test request',
+      failed: 'Bark test delivery failed',
+      loadFailed: 'Could not load the latest Bark test result.',
+      requestFailed: 'Could not verify the Bark test result. Refresh the page to check the record.',
     },
     gotify: {
       description: 'URL and token must be configured together.',

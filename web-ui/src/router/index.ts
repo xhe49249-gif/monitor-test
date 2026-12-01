@@ -35,6 +35,18 @@ const routes = [
         meta: { titleKey: 'routes.accounts', requiresAuth: true },
       },
       {
+        path: 'game-accounts',
+        name: 'GameAccounts',
+        component: () => import('@/views/GameAccountsView.vue'),
+        meta: { titleKey: 'accountMonitor.accountsTitle', requiresAuth: true },
+      },
+      {
+        path: 'monitoring-plans',
+        name: 'MonitoringPlans',
+        component: () => import('@/views/MonitoringPlansView.vue'),
+        meta: { titleKey: 'accountMonitor.plansTitle', requiresAuth: true },
+      },
+      {
         path: 'results',
         name: 'Results',
         component: () => import('@/views/ResultsView.vue'),

@@ -2,7 +2,8 @@
 新架构的主应用入口
 整合所有路由和服务
 """
-from contextlib import asynccontextmanager
+import asyncio
+from contextlib import asynccontextmanager, suppress
 from pathlib import Path
 
 from fastapi import Depends, FastAPI, HTTPException
@@ -19,6 +20,9 @@ from src.api.routes import (
     login_state,
     websocket,
     accounts,
+    game_accounts,
+    monitoring_plans,
+    account_notifications,
 )
 from src.api.dependencies import (
     set_process_service,
@@ -28,6 +32,7 @@ from src.services.task_service import TaskService
 from src.services.process_service import ProcessService
 from src.services.scheduler_service import SchedulerService
 from src.services.task_log_cleanup_service import cleanup_task_logs
+from src.services.account_notification_delivery import run_account_notification_worker
 from src.infrastructure.persistence.sqlite_bootstrap import bootstrap_sqlite_storage
 from src.infrastructure.persistence.sqlite_task_repository import SqliteTaskRepository
 from src.infrastructure.config.settings import settings as app_settings
@@ -80,6 +85,7 @@ async def lifespan(app: FastAPI):
     # 加载定时任务
     await scheduler_service.reload_jobs(tasks_list)
     scheduler_service.start()
+    notification_worker = asyncio.create_task(run_account_notification_worker())
 
     print("应用启动完成")
 
@@ -87,6 +93,9 @@ async def lifespan(app: FastAPI):
         yield
     finally:
         print("正在关闭应用...")
+        notification_worker.cancel()
+        with suppress(asyncio.CancelledError):
+            await notification_worker
         scheduler_service.stop()
         await process_service.stop_all()
         print("应用已关闭")
@@ -102,7 +111,10 @@ app = FastAPI(
 
 # 注册路由
 install_authentication(app)
-for routes in (tasks, dashboard, logs, settings, results, login_state, accounts):
+for routes in (
+    tasks, dashboard, logs, settings, results, login_state, accounts, game_accounts, monitoring_plans,
+    account_notifications,
+):
     app.include_router(routes.router, dependencies=[Depends(require_authentication)])
 app.include_router(websocket.router)
 

@@ -1,0 +1,360 @@
+"""王者荣耀挂牌及原始观测的 SQLite 仓储。"""
+
+import json
+import sqlite3
+from collections.abc import Callable, Iterator, Sequence
+from datetime import datetime, timezone
+
+from src.domain.models.game_account import (
+    PLATFORM_ALIASES,
+    AccountObservation,
+    GameAccount,
+    GameAccountPayload,
+    InputMethod,
+)
+from src.infrastructure.persistence.sqlite_bootstrap import bootstrap_sqlite_storage
+from src.infrastructure.persistence.sqlite_connection import sqlite_connection
+
+
+AccountObservationsSaved = Callable[[sqlite3.Connection, int, Sequence[GameAccount]], None]
+
+
+LATEST_ACCOUNT = """
+SELECT account.id, observation.id AS observation_id, input.input_method, observation.payload_json
+FROM game_accounts AS account
+JOIN game_account_observations AS observation ON observation.id = (
+    SELECT latest.id FROM game_account_observations AS latest
+    WHERE latest.account_id = account.id
+    ORDER BY latest.id DESC LIMIT 1
+)
+JOIN game_account_inputs AS input ON input.id = observation.input_id
+"""
+
+# The edit form does not submit these import fields.
+_RETAINED_IMPORT_FIELDS = {
+    "premium_wushuang_count", "premium_legendary_count", "star_legendary_count",
+    "image_urls", "shipping_region", "published_at_text", "display_code",
+    "field_sources", "field_conflicts",
+}
+
+
+class DuplicateAccountIdentity(ValueError):
+    """编辑后的平台标识已归另一个挂牌使用。"""
+
+
+def _to_account(row: sqlite3.Row) -> GameAccount:
+    return GameAccount.model_validate({
+        **json.loads(row["payload_json"]),
+        "id": row["id"],
+        "observation_id": row["observation_id"],
+        "input_method": row["input_method"],
+    })
+
+
+def _read_account(conn: sqlite3.Connection, account_id: int) -> GameAccount | None:
+    row = conn.execute(
+        f"{LATEST_ACCOUNT} WHERE account.archived_at IS NULL AND account.id = ?",
+        (account_id,),
+    ).fetchone()
+    return _to_account(row) if row is not None else None
+
+
+def get_account(
+    account_id: int, *, conn: sqlite3.Connection | None = None
+) -> GameAccount | None:
+    if conn is not None:
+        return _read_account(conn, account_id)
+    bootstrap_sqlite_storage()
+    with sqlite_connection() as owned_conn:
+        return _read_account(owned_conn, account_id)
+
+
+def get_account_before_import(
+    conn: sqlite3.Connection, account: GameAccount, input_id: int,
+) -> GameAccount | None:
+    """Read the preceding observation from outside the current input batch."""
+    row = conn.execute(
+        """
+        SELECT observation.account_id AS id, observation.id AS observation_id,
+               input.input_method, observation.payload_json
+        FROM game_account_observations AS observation
+        JOIN game_account_inputs AS input ON input.id = observation.input_id
+        WHERE observation.account_id = ? AND observation.id < ? AND observation.input_id <> ?
+        ORDER BY observation.id DESC LIMIT 1
+        """,
+        (account.id, account.observation_id, input_id),
+    ).fetchone()
+    if row is None:
+        return None
+    previous = _to_account(row)
+    if (previous.platform, previous.platform_item_id) != (account.platform, account.platform_item_id):
+        return None
+    return previous
+
+
+def iter_accounts(
+    *, conn: sqlite3.Connection, offset: int = 0, limit: int | None = None
+) -> Iterator[GameAccount]:
+    """在调用方的事务内按挂牌 ID 读取活动观测。"""
+    rows = conn.execute(
+        f"""
+        {LATEST_ACCOUNT}
+        WHERE account.archived_at IS NULL
+        ORDER BY account.id
+        LIMIT ? OFFSET ?
+        """,
+        (-1 if limit is None else limit, offset),
+    )
+    for row in rows:
+        yield _to_account(row)
+
+
+def count_accounts(*, conn: sqlite3.Connection) -> int:
+    return conn.execute(
+        "SELECT count(*) FROM game_accounts WHERE archived_at IS NULL"
+    ).fetchone()[0]
+
+
+def list_accounts(
+    offset: int = 0,
+    limit: int = 100,
+    q: str | None = None,
+    *,
+    platforms: tuple[str, ...] = (),
+    matches: Callable[[GameAccount], bool] | None = None,
+) -> tuple[list[GameAccount], int]:
+    bootstrap_sqlite_storage()
+    where = "WHERE account.archived_at IS NULL"
+    params = ()
+    if q and (query := q.strip()):
+        where += """
+            AND (
+                instr(lower(coalesce(account.title, '')), lower(?)) > 0
+                OR instr(lower(coalesce(account.platform_item_id, '')), lower(?)) > 0
+                OR instr(lower(coalesce(account.platform, '')), lower(?)) > 0
+                OR account.platform = ?
+            )
+        """
+        params = (query, query, query, PLATFORM_ALIASES.get(query))
+    if platforms:
+        placeholders = ", ".join("?" for _ in platforms)
+        where += f" AND account.platform IN ({placeholders})"
+        params = (*params, *platforms)
+
+    with sqlite_connection() as conn, conn:
+        conn.execute("BEGIN")
+        if matches is not None:
+            rows = conn.execute(f"{LATEST_ACCOUNT} {where} ORDER BY account.id DESC", params)
+            total = 0
+            accounts = []
+            for row in rows:
+                account = _to_account(row)
+                if matches(account):
+                    if offset <= total < offset + limit:
+                        accounts.append(account)
+                    total += 1
+            return accounts, total
+        total = conn.execute(
+            f"SELECT count(*) FROM game_accounts AS account {where}", params
+        ).fetchone()[0]
+        rows = conn.execute(
+            f"{LATEST_ACCOUNT} {where} ORDER BY account.id DESC LIMIT ? OFFSET ?",
+            (*params, limit, offset),
+        )
+        return [_to_account(row) for row in rows], total
+
+
+def _record_input(conn: sqlite3.Connection, method: InputMethod, raw_content: bytes) -> int:
+    cursor = conn.execute(
+        """
+        INSERT INTO game_account_inputs (input_method, received_at, raw_content)
+        VALUES (?, ?, ?)
+        """,
+        (method, datetime.now(timezone.utc).isoformat(), raw_content),
+    )
+    return cursor.lastrowid
+
+
+def _record_observation(
+    conn: sqlite3.Connection,
+    account_id: int,
+    input_id: int,
+    row: int,
+    payload: GameAccountPayload,
+) -> int:
+    cursor = conn.execute(
+        """
+        INSERT INTO game_account_observations (account_id, input_id, input_row, payload_json)
+        VALUES (?, ?, ?, ?)
+        """,
+        (account_id, input_id, row, payload.model_dump_json()),
+    )
+    return cursor.lastrowid
+
+
+def _upsert_identity(conn: sqlite3.Connection, payload: GameAccountPayload) -> int:
+    row = conn.execute(
+        """
+        INSERT INTO game_accounts (platform, platform_item_id, title)
+        VALUES (?, ?, ?)
+        ON CONFLICT (platform, platform_item_id) DO UPDATE SET
+            title = excluded.title, archived_at = NULL
+        RETURNING id
+        """,
+        (payload.platform, payload.platform_item_id, payload.title),
+    ).fetchone()
+    return row["id"]
+
+
+def _preserve_import_fields(
+    payload: GameAccountPayload, previous: GameAccount, omitted_fields: set[str],
+) -> GameAccountPayload:
+    values = {name: getattr(previous, name) for name in omitted_fields}
+    if payload.published_at != previous.published_at:
+        values.pop("published_at_text", None)
+    # A manual edit supersedes the import evidence for the changed field.
+    for metadata_field in ("field_sources", "field_conflicts"):
+        evidence = values.get(metadata_field)
+        if evidence is not None:
+            values[metadata_field] = {
+                name: detail for name, detail in evidence.items()
+                if name in GameAccountPayload.model_fields
+                and getattr(previous, name) == values.get(name, getattr(payload, name))
+            } or None
+    return payload.model_copy(update=values)
+
+
+def save_account(
+    payload: GameAccountPayload,
+    raw_content: bytes,
+    *,
+    account_id: int | None = None,
+    on_saved: AccountObservationsSaved | None = None,
+) -> GameAccount | None:
+    bootstrap_sqlite_storage()
+    with sqlite_connection() as conn, conn:
+        conn.execute("BEGIN IMMEDIATE")
+        if account_id is None:
+            account_id = _upsert_identity(conn, payload)
+        else:
+            omitted_fields = _RETAINED_IMPORT_FIELDS - payload.model_fields_set
+            if omitted_fields:
+                previous = _read_account(conn, account_id)
+                if previous is None:
+                    return None
+                if (previous.platform, previous.platform_item_id) == (payload.platform, payload.platform_item_id):
+                    payload = _preserve_import_fields(payload, previous, omitted_fields)
+            try:
+                changed = conn.execute(
+                    """
+                    UPDATE game_accounts SET platform = ?, platform_item_id = ?, title = ?
+                    WHERE id = ? AND archived_at IS NULL
+                    """,
+                    (payload.platform, payload.platform_item_id, payload.title, account_id),
+                ).rowcount
+            except sqlite3.IntegrityError as exc:
+                raise DuplicateAccountIdentity("这个平台商品 ID 已由另一条记录使用。") from exc
+            if not changed:
+                return None
+
+        input_id = _record_input(conn, "manual", raw_content)
+        observation_id = _record_observation(conn, account_id, input_id, 1, payload)
+        account = GameAccount(
+            **payload.model_dump(),
+            id=account_id,
+            observation_id=observation_id,
+            input_method="manual",
+        )
+        if on_saved is not None:
+            on_saved(conn, input_id, [account])
+        return account
+
+
+def save_imported_accounts(
+    method: InputMethod,
+    raw_content: bytes,
+    records: Sequence[tuple[int, GameAccountPayload]],
+    *,
+    on_saved: AccountObservationsSaved | None = None,
+) -> int:
+    if not records:
+        return 0
+    bootstrap_sqlite_storage()
+    with sqlite_connection() as conn, conn:
+        conn.execute("BEGIN IMMEDIATE")
+        input_id = _record_input(conn, method, raw_content)
+        final_records: dict[int, tuple[int, GameAccountPayload]] = {}
+        for row, payload in records:
+            account_id = _upsert_identity(conn, payload)
+            observation_id = _record_observation(conn, account_id, input_id, row, payload)
+            if on_saved is not None:
+                final_records[account_id] = (observation_id, payload)
+        if on_saved is not None:
+            on_saved(conn, input_id, [
+                GameAccount(**payload.model_dump(), id=account_id, observation_id=observation_id, input_method=method)
+                for account_id, (observation_id, payload) in final_records.items()
+            ])
+    return len(records)
+
+
+def archive_account(account_id: int) -> bool:
+    bootstrap_sqlite_storage()
+    with sqlite_connection() as conn, conn:
+        return conn.execute(
+            "UPDATE game_accounts SET archived_at = ? WHERE id = ? AND archived_at IS NULL",
+            (datetime.now(timezone.utc).isoformat(), account_id),
+        ).rowcount == 1
+
+
+_OBSERVATION_COLUMNS = """observation.id AS observation_id, observation.input_row,
+                          observation.payload_json, input.input_method, input.received_at"""
+_OBSERVATION_TABLES = """
+FROM game_account_observations AS observation
+JOIN game_account_inputs AS input ON input.id = observation.input_id
+"""
+
+
+def _to_observation(row: sqlite3.Row, payload: dict) -> AccountObservation:
+    return AccountObservation(
+        observation_id=row["observation_id"], input_method=row["input_method"],
+        input_row=row["input_row"], received_at=row["received_at"],
+        price=payload.get("price"), url=payload.get("url"),
+        status=payload.get("status"), source=payload.get("source"),
+    )
+
+
+def list_account_observations(
+    account_id: int, offset: int, limit: int,
+) -> tuple[list[AccountObservation], int] | None:
+    bootstrap_sqlite_storage()
+    with sqlite_connection() as conn, conn:
+        conn.execute("BEGIN")
+        if conn.execute("SELECT 1 FROM game_accounts WHERE id = ?", (account_id,)).fetchone() is None:
+            return None
+        total = conn.execute(
+            "SELECT count(*) FROM game_account_observations WHERE account_id = ?", (account_id,),
+        ).fetchone()[0]
+        rows = conn.execute(
+            f"""SELECT {_OBSERVATION_COLUMNS} {_OBSERVATION_TABLES}
+                WHERE observation.account_id = ? ORDER BY observation.id DESC LIMIT ? OFFSET ?""",
+            (account_id, limit, offset),
+        )
+        return [_to_observation(row, json.loads(row["payload_json"])) for row in rows], total
+
+
+def get_account_observation_source(
+    account_id: int, observation_id: int,
+) -> tuple[AccountObservation, GameAccountPayload, bytes] | None:
+    bootstrap_sqlite_storage()
+    with sqlite_connection() as conn:
+        row = conn.execute(
+            f"""
+            SELECT {_OBSERVATION_COLUMNS}, input.raw_content {_OBSERVATION_TABLES}
+            WHERE observation.account_id = ? AND observation.id = ?
+            """,
+            (account_id, observation_id),
+        ).fetchone()
+        if row is None:
+            return None
+        payload = json.loads(row["payload_json"])
+        return _to_observation(row, payload), GameAccountPayload.model_validate(payload), row["raw_content"]

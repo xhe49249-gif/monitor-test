@@ -2,6 +2,7 @@ import { computed, watch } from 'vue'
 import { createI18n, useI18n } from 'vue-i18n'
 import zhCN from '@/i18n/messages/zh-CN'
 import enUS from '@/i18n/messages/en-US'
+import { accountMonitorEn, accountMonitorZh } from '@/i18n/messages/account-monitor'
 
 export type AppLocale = 'zh-CN' | 'en-US'
 
@@ -23,8 +24,8 @@ export const i18n = createI18n({
   locale: resolveInitialLocale(),
   fallbackLocale: DEFAULT_LOCALE,
   messages: {
-    'zh-CN': zhCN,
-    'en-US': enUS,
+    'zh-CN': { ...zhCN, accountMonitor: accountMonitorZh },
+    'en-US': { ...enUS, accountMonitor: accountMonitorEn },
   },
 })
 

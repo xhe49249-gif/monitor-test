@@ -9,6 +9,9 @@ import threading
 from pathlib import Path
 
 from src.domain.models.task import legacy_task_payload
+from src.infrastructure.persistence.account_notification_schema import ACCOUNT_NOTIFICATION_SCHEMA
+from src.infrastructure.persistence.game_account_schema import GAME_ACCOUNT_SCHEMA
+from src.infrastructure.persistence.monitoring_plan_schema import MONITORING_PLAN_SCHEMA
 from src.infrastructure.persistence.sqlite_connection import (
     TASK_ID_SEQUENCE_KEY,
     TASKS_SCHEMA,
@@ -30,6 +33,9 @@ TASKS_BOOTSTRAP_KEY = "bootstrap:legacy_tasks"
 RESULTS_BOOTSTRAP_KEY = "bootstrap:legacy_results"
 SNAPSHOTS_BOOTSTRAP_KEY = "bootstrap:legacy_price_snapshots"
 TASK_SCHEMA_MIGRATION_KEY = "migration:keyword_tasks"
+GAME_ACCOUNT_MIGRATION_KEY = "migration:game_account_rules_v1"
+ACCOUNT_NOTIFICATION_MIGRATION_KEY = "migration:account_notifications_v1"
+BARK_TEST_MIGRATION_KEY = "migration:bark_push_tests_v1"
 TASK_COLUMNS = (
     "id", "task_name", "enabled", "keyword", "description", "max_pages",
     "personal_only", "min_price", "max_price", "cron", "account_state_file",
@@ -64,6 +70,9 @@ def bootstrap_sqlite_storage(
             _import_tasks_if_needed(conn, legacy_config_file)
             _import_results_if_needed(conn, legacy_result_dir)
             _import_price_snapshots_if_needed(conn, legacy_price_history_dir)
+            _migrate_game_accounts(conn)
+            _migrate_account_notifications(conn)
+            _migrate_bark_push_tests(conn)
             conn.execute(
                 """
                 INSERT OR IGNORE INTO app_metadata(key, value)
@@ -85,7 +94,47 @@ def _is_bootstrapped(conn) -> bool:
         TASKS_BOOTSTRAP_KEY,
         RESULTS_BOOTSTRAP_KEY,
         SNAPSHOTS_BOOTSTRAP_KEY,
+        GAME_ACCOUNT_MIGRATION_KEY,
+        ACCOUNT_NOTIFICATION_MIGRATION_KEY,
+        BARK_TEST_MIGRATION_KEY,
     ))
+
+
+def _migrate_game_accounts(conn) -> None:
+    if _bootstrap_completed(conn, GAME_ACCOUNT_MIGRATION_KEY):
+        return
+    for statement in (*GAME_ACCOUNT_SCHEMA, *MONITORING_PLAN_SCHEMA):
+        conn.execute(statement)
+    _mark_bootstrap_completed(conn, GAME_ACCOUNT_MIGRATION_KEY)
+
+
+def _migrate_account_notifications(conn) -> None:
+    if _bootstrap_completed(conn, ACCOUNT_NOTIFICATION_MIGRATION_KEY):
+        return
+    for statement in ACCOUNT_NOTIFICATION_SCHEMA:
+        conn.execute(statement)
+    _mark_bootstrap_completed(conn, ACCOUNT_NOTIFICATION_MIGRATION_KEY)
+
+
+def _migrate_bark_push_tests(conn) -> None:
+    if _bootstrap_completed(conn, BARK_TEST_MIGRATION_KEY):
+        return
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS bark_push_tests (
+            id INTEGER PRIMARY KEY,
+            tested_at TEXT NOT NULL,
+            outcome TEXT NOT NULL CHECK (
+                outcome IN ('accepted', 'http_error', 'timeout', 'failed', 'rejected', 'invalid_response')
+            ),
+            http_status INTEGER CHECK (
+                (outcome = 'http_error' AND http_status IS NOT NULL AND http_status BETWEEN 300 AND 599)
+                OR (outcome <> 'http_error' AND http_status IS NULL)
+            )
+        )
+        """
+    )
+    _mark_bootstrap_completed(conn, BARK_TEST_MIGRATION_KEY)
 
 
 def _migrate_task_schema(conn) -> None:

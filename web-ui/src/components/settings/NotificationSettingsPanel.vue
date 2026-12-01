@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, reactive, ref, watch } from 'vue'
+import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { BellRing, Radio, ShieldCheck, Send, TestTube2, Trash2, Webhook } from 'lucide-vue-next'
 import { Badge } from '@/components/ui/badge'
@@ -10,7 +10,9 @@ import { Label } from '@/components/ui/label'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Switch } from '@/components/ui/switch'
 import { Textarea } from '@/components/ui/textarea'
-import type { NotificationSettings, NotificationSettingsUpdate, NotificationTestResponse } from '@/api/settings'
+import { getLatestBarkTest, sendBarkTest } from '@/api/settings'
+import type { BarkTestResult, NotificationSettings, NotificationSettingsUpdate, NotificationTestResponse } from '@/api/settings'
+import { formatDateTime } from '@/i18n'
 
 type ChannelKey = 'ntfy' | 'pushplus' | 'bark' | 'gotify' | 'wecom' | 'telegram' | 'webhook'
 
@@ -29,6 +31,10 @@ const secretConfigured = reactive<Record<string, boolean>>({})
 const clearedFields = reactive<Record<string, boolean>>({})
 const testResults = reactive<Record<string, { success: boolean; message: string; label: string }>>({})
 const testingChannel = ref<string | null>(null)
+const latestBarkTest = ref<BarkTestResult | null>(null)
+const barkTestLoading = ref(true)
+const barkTestSending = ref(false)
+const barkTestError = ref<'loadFailed' | 'requestFailed' | null>(null)
 const WEBHOOK_HEADERS_EXAMPLE = '{"Authorization":"Bearer token"}'
 const WEBHOOK_QUERY_EXAMPLE = '{"task":"{{title}}"}'
 const WEBHOOK_BODY_EXAMPLE = '{"message":"{{content}}","price":"{{price}}"}'
@@ -86,6 +92,11 @@ function syncFromSettings(settings: NotificationSettings) {
 watch(() => props.settings, syncFromSettings, { immediate: true, deep: true })
 
 const activeChannels = computed(() => props.settings.CONFIGURED_CHANNELS ?? [])
+const barkHasUnsavedChanges = computed(() => !!form.BARK_URL?.trim() || clearedFields.BARK_URL)
+const canTestBark = computed(() =>
+  secretConfigured.BARK_URL && !barkHasUnsavedChanges.value
+  && !props.isSaving && !barkTestLoading.value && !barkTestSending.value
+)
 const summaryText = computed(() => (
   activeChannels.value.length ? activeChannels.value.join(' / ') : t('notifyPanel.noActiveChannels')
 ))
@@ -174,15 +185,42 @@ async function handleSave() {
   await props.saveSettings(buildPayload())
 }
 
-async function handleTest(channel?: ChannelKey) {
+async function handleTest(channel?: Exclude<ChannelKey, 'bark'>) {
   testingChannel.value = channel ?? 'all'
   try {
-    const response = await props.testSettings({ channel, settings: buildScopedPayload(channel) })
+    const settings = buildScopedPayload(channel)
+    if (!channel) settings.BARK_URL = null
+    const response = await props.testSettings({ channel, settings })
     Object.assign(testResults, response.results)
   } finally {
     testingChannel.value = null
   }
 }
+
+async function loadLatestBarkTest() {
+  try {
+    latestBarkTest.value = (await getLatestBarkTest()).latest
+  } catch {
+    barkTestError.value = 'loadFailed'
+  } finally {
+    barkTestLoading.value = false
+  }
+}
+
+async function handleBarkTest() {
+  if (!canTestBark.value) return
+  barkTestSending.value = true
+  barkTestError.value = null
+  try {
+    latestBarkTest.value = await sendBarkTest()
+  } catch {
+    barkTestError.value = 'requestFailed'
+  } finally {
+    barkTestSending.value = false
+  }
+}
+
+onMounted(loadLatestBarkTest)
 
 function resultClass(channel: ChannelKey) {
   return testResults[channel]?.success
@@ -259,8 +297,46 @@ function resolveChannelBadge(channel: ChannelKey) {
       <div class="grid gap-4 xl:grid-cols-2">
         <Card class="app-surface-subtle overflow-hidden border-l-4 border-l-amber-500">
           <CardHeader><CardTitle>Bark</CardTitle><CardDescription>{{ t('notifyPanel.bark.description') }}</CardDescription></CardHeader>
-          <CardContent class="space-y-2"><Label>Bark URL</Label><Input :model-value="form.BARK_URL ?? ''" :placeholder="t('notifyPanel.secretPlaceholder')" @update:model-value="(value) => updateSecretField('BARK_URL', String(value))" /><p class="text-xs text-slate-500">{{ secretConfigured.BARK_URL ? t('notifyPanel.bark.configuredHint') : t('notifyPanel.notConfigured') }}</p></CardContent>
-          <CardFooter class="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between"><Badge :variant="isChannelConfigured('bark') ? 'default' : 'outline'">{{ resolveChannelBadge('bark') }}</Badge><div class="flex flex-wrap gap-2"><Button variant="ghost" size="sm" :disabled="props.isSaving" @click="clearChannel('bark')"><Trash2 class="h-4 w-4" />{{ t('notifyPanel.clear') }}</Button><Button variant="outline" size="sm" :disabled="props.isSaving" @click="handleTest('bark')"><TestTube2 class="h-4 w-4" />{{ t('notifyPanel.test') }}</Button></div></CardFooter>
+          <CardContent class="space-y-3">
+            <div class="space-y-2">
+              <Label for="bark-url">Bark URL</Label>
+              <Input
+                id="bark-url"
+                type="password"
+                autocomplete="off"
+                :model-value="form.BARK_URL ?? ''"
+                :disabled="barkTestSending"
+                :placeholder="t('notifyPanel.secretPlaceholder')"
+                @update:model-value="(value) => updateSecretField('BARK_URL', String(value))"
+              />
+              <p class="text-xs text-slate-500">{{ secretConfigured.BARK_URL ? t('notifyPanel.bark.configuredHint') : t('notifyPanel.notConfigured') }}</p>
+            </div>
+            <p id="bark-test-hint" class="text-sm text-slate-600">
+              {{ t(barkHasUnsavedChanges || !secretConfigured.BARK_URL ? 'notifyPanel.bark.saveBeforeTest' : 'notifyPanel.bark.testHint') }}
+            </p>
+            <div
+              v-if="latestBarkTest"
+              class="space-y-1 rounded-xl border px-3 py-2 text-sm"
+              :class="latestBarkTest.success ? 'border-emerald-200 bg-emerald-50 text-emerald-700' : 'border-red-200 bg-red-50 text-red-700'"
+              role="status"
+            >
+              <p class="font-medium">{{ t(latestBarkTest.success ? 'notifyPanel.bark.accepted' : 'notifyPanel.bark.failed') }}</p>
+              <p>{{ latestBarkTest.message }}</p>
+              <time :datetime="latestBarkTest.tested_at" class="block text-xs">
+                {{ formatDateTime(latestBarkTest.tested_at, { dateStyle: 'short', timeStyle: 'medium' }) }}
+              </time>
+            </div>
+            <p v-if="barkTestError" class="text-sm text-red-700" role="alert">{{ t(`notifyPanel.bark.${barkTestError}`) }}</p>
+          </CardContent>
+          <CardFooter class="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+            <Badge :variant="isChannelConfigured('bark') ? 'default' : 'outline'">{{ resolveChannelBadge('bark') }}</Badge>
+            <div class="flex flex-wrap gap-2">
+              <Button variant="ghost" size="sm" :disabled="props.isSaving || barkTestSending" @click="clearChannel('bark')"><Trash2 class="h-4 w-4" />{{ t('notifyPanel.clear') }}</Button>
+              <Button variant="outline" size="sm" aria-describedby="bark-test-hint" :disabled="!canTestBark" @click="handleBarkTest">
+                <TestTube2 class="h-4 w-4" />{{ t(barkTestSending ? 'common.testing' : 'notifyPanel.bark.sendTest') }}
+              </Button>
+            </div>
+          </CardFooter>
         </Card>
 
         <Card class="app-surface-subtle overflow-hidden border-l-4 border-l-violet-500">
@@ -314,7 +390,7 @@ function resolveChannelBadge(channel: ChannelKey) {
         <CardFooter class="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between"><Badge :variant="isChannelConfigured('webhook') ? 'default' : 'outline'">{{ resolveChannelBadge('webhook') }}</Badge><div class="flex flex-wrap gap-2"><Button variant="ghost" size="sm" :disabled="props.isSaving" @click="clearChannel('webhook')"><Trash2 class="h-4 w-4" />{{ t('notifyPanel.clear') }}</Button><Button variant="outline" size="sm" :disabled="props.isSaving" @click="handleTest('webhook')"><TestTube2 class="h-4 w-4" />{{ t('notifyPanel.test') }}</Button></div></CardFooter>
       </Card>
 
-      <div v-for="channel in ['ntfy', 'pushplus', 'bark', 'gotify', 'wecom', 'telegram', 'webhook']" :key="channel">
+      <div v-for="channel in ['ntfy', 'pushplus', 'gotify', 'wecom', 'telegram', 'webhook']" :key="channel">
         <div v-if="testResults[channel]" class="rounded-2xl border px-4 py-3 text-sm" :class="resultClass(channel as ChannelKey)">
           {{ testResults[channel].label }}：{{ testResults[channel].message }}
         </div>
@@ -324,8 +400,8 @@ function resolveChannelBadge(channel: ChannelKey) {
     <div class="app-surface sticky bottom-0 z-10 flex flex-col gap-3 p-4 shadow-lg md:flex-row md:items-center md:justify-between">
       <div class="flex items-center gap-2 text-sm text-slate-600"><Send class="h-4 w-4 text-slate-400" />{{ t('notifyPanel.footerHint') }}</div>
       <div class="flex flex-col gap-2 sm:flex-row">
-        <Button variant="outline" :disabled="props.isSaving" @click="handleTest()"><TestTube2 class="h-4 w-4" />{{ testingChannel === 'all' ? t('common.testing') : t('notifyPanel.testAll') }}</Button>
-        <Button :disabled="props.isSaving" @click="handleSave"><Send class="h-4 w-4" />{{ t('notifyPanel.save') }}</Button>
+        <Button variant="outline" :disabled="props.isSaving || barkTestSending" @click="handleTest()"><TestTube2 class="h-4 w-4" />{{ testingChannel === 'all' ? t('common.testing') : t('notifyPanel.testAll') }}</Button>
+        <Button :disabled="props.isSaving || barkTestSending" @click="handleSave"><Send class="h-4 w-4" />{{ t('notifyPanel.save') }}</Button>
       </div>
     </div>
   </div>

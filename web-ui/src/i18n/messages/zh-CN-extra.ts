@@ -201,7 +201,7 @@ const zhCNExtra = {
     clear: '清空',
     test: '测试',
     testThisChannel: '测试此渠道',
-    testAll: '测试全部已启用渠道',
+    testAll: '测试其他渠道',
     save: '保存通知设置',
     footerHint: '保存会只提交改动字段；清空操作会显式删除对应渠道配置。',
     secretPlaceholder: '已配置则留空保留，输入新值覆盖',
@@ -213,6 +213,13 @@ const zhCNExtra = {
     bark: {
       description: 'URL 含设备 key，已改为不回显模式。',
       configuredHint: '已配置敏感值，当前页面不回显。',
+      sendTest: '发送测试通知',
+      saveBeforeTest: '先保存 Bark 地址，再发送测试通知。',
+      testHint: '点击会按已保存的 Bark 地址向 iPhone 发送一条测试通知。',
+      accepted: 'Bark 服务已接受测试请求',
+      failed: 'Bark 测试发送失败',
+      loadFailed: '无法读取最近一次 Bark 测试结果。',
+      requestFailed: '无法确认本次 Bark 测试结果，请刷新页面查看发送记录。',
     },
     gotify: {
       description: 'URL 与 Token 必须成对配置。',

@@ -10,6 +10,8 @@ from pydantic import BaseModel, Field
 from src.api.dependencies import get_process_service
 from src.infrastructure.config.env_manager import env_manager
 from src.infrastructure.config.settings import ScraperSettings, reload_settings
+from src.infrastructure.persistence.bark_test_repository import BarkTestResult, get_latest_bark_test
+from src.services.bark_test_service import BarkTestNotConfigured, send_bark_test
 from src.services.notification_config_service import (
     NotificationSettingsValidationError,
     build_configured_channels,
@@ -79,6 +81,10 @@ class NotificationTestRequest(BaseModel):
 
     channel: Optional[str] = None
     settings: NotificationSettingsModel = Field(default_factory=NotificationSettingsModel)
+
+
+class BarkTestHistory(BaseModel):
+    latest: BarkTestResult | None
 
 
 class RotationSettingsModel(BaseModel):
@@ -153,6 +159,19 @@ async def test_notification_settings(payload: NotificationTestRequest):
         "message": "测试通知已执行",
         "results": results,
     }
+
+
+@router.get("/notifications/bark/test")
+def get_bark_test_status() -> BarkTestHistory:
+    return BarkTestHistory(latest=get_latest_bark_test())
+
+
+@router.post("/notifications/bark/test")
+async def test_bark_connection() -> BarkTestResult:
+    try:
+        return await send_bark_test()
+    except BarkTestNotConfigured:
+        raise HTTPException(status_code=409, detail="请先保存 Bark 推送地址。") from None
 
 
 @router.get("/rotation")
