@@ -1,0 +1,105 @@
+:root {
+  color-scheme: light;
+  font: 13px/1.5 system-ui, "Microsoft YaHei UI", sans-serif;
+  color: #172b27;
+  background: #f7faf9;
+}
+
+body {
+  width: 440px;
+  margin: 0;
+  padding: 16px;
+}
+
+header, .export-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+}
+
+h1 {
+  margin: 0;
+  font-size: 18px;
+}
+
+button, #export-button {
+  border: 1px solid #17614f;
+  border-radius: 6px;
+  padding: 5px 10px;
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+button {
+  color: white;
+  background: #17614f;
+}
+
+button:disabled {
+  opacity: .65;
+  cursor: wait;
+}
+
+#export-button {
+  color: #17614f;
+  background: white;
+  text-decoration: none;
+}
+
+#status {
+  margin: 12px 0;
+  color: #405950;
+}
+
+#status[data-state="error"] {
+  color: #a0302a;
+}
+
+.table-scroll {
+  max-height: 165px;
+  overflow: auto;
+}
+
+table {
+  width: 100%;
+  table-layout: fixed;
+  border-collapse: collapse;
+  background: white;
+}
+
+th, td {
+  padding: 6px 8px;
+  border-bottom: 1px solid #dbe6e2;
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+
+th {
+  position: sticky;
+  top: 0;
+  background: #e9f2ee;
+}
+
+th:first-child { width: 24%; }
+th:last-child { width: 20%; }
+
+.export-header {
+  margin: 12px 0 6px;
+  font-weight: 600;
+}
+
+textarea {
+  box-sizing: border-box;
+  width: 100%;
+  height: 185px;
+  margin: 0;
+  padding: 8px;
+  border: 1px solid #d3e0db;
+  border-radius: 6px;
+  color: inherit;
+  background: white;
+  font: 12px/1.5 ui-monospace, monospace;
+  resize: vertical;
+}

@@ -83,8 +83,7 @@ function updateDocumentTitle() {
   const titleKey = typeof currentRoute.meta.titleKey === 'string'
     ? currentRoute.meta.titleKey
     : null
-  const appName = t('app.name')
-  document.title = titleKey ? `${t(titleKey)} - ${appName}` : appName
+  document.title = titleKey ? t(titleKey) : ''
 }
 
 router.beforeEach(async (to) => {

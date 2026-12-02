@@ -104,8 +104,7 @@ async def lifespan(app: FastAPI):
 
 # 创建 FastAPI 应用
 app = FastAPI(
-    title="闲鱼商品监控",
-    description="基于规则的闲鱼商品监控系统",
+    title="API",
     version="2.0.0",
     lifespan=lifespan
 )

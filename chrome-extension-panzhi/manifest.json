@@ -1,0 +1,11 @@
+{
+  "manifest_version": 3,
+  "name": "盼之商品列表 · B1 离线原型",
+  "version": "0.1.0",
+  "description": "读取本地模拟页面的王者荣耀商品列表并导出 JSON。",
+  "permissions": ["activeTab", "scripting"],
+  "action": {
+    "default_title": "盼之商品列表",
+    "default_popup": "popup.html"
+  }
+}

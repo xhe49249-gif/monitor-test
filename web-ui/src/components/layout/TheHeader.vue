@@ -5,14 +5,13 @@ import { Button } from '@/components/ui/button'
 import DashboardTaskSearch from '@/components/layout/DashboardTaskSearch.vue'
 import LocaleToggle from '@/components/layout/LocaleToggle.vue'
 import { 
-  Zap, 
+  House,
   Bell, 
   Search, 
   UserCircle,
   LogOut,
   Menu
 } from 'lucide-vue-next'
-import Badge from '@/components/ui/badge/Badge.vue'
 import { useMobileNav } from '@/composables/useMobileNav'
 import { useAuth } from '@/composables/useAuth'
 import { useI18n } from 'vue-i18n'
@@ -51,21 +50,12 @@ async function signOut() {
 
 <template>
   <header class="flex items-center justify-between px-6 h-16 bg-white/60 backdrop-blur-md border-b border-slate-200/60 sticky top-0 z-[100]">
-    <!-- Brand Logo -->
     <RouterLink
       to="/dashboard"
-      class="flex items-center gap-2 group rounded-xl focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2"
+      class="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl text-slate-500 hover:bg-primary/10 hover:text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2"
       :aria-label="t('header.goHome')"
     >
-      <div class="w-8 h-8 rounded-lg bg-primary flex items-center justify-center shadow-lg shadow-primary/20 transition-transform group-hover:rotate-12">
-        <Zap class="w-5 h-5 text-white fill-white" />
-      </div>
-      <h1 class="text-lg font-black text-slate-800 tracking-tighter">
-        {{ t('app.name') }}
-      </h1>
-      <Badge variant="outline" class="ml-2 text-[10px] font-bold border-primary/20 text-primary bg-primary/5 uppercase tracking-widest hidden sm:flex">
-        PRO
-      </Badge>
+      <House class="h-5 w-5" aria-hidden="true" />
     </RouterLink>
 
     <!-- Search & Navigation -->
@@ -127,10 +117,7 @@ async function signOut() {
         <div class="w-8 h-8 rounded-full bg-slate-200 flex items-center justify-center overflow-hidden border border-slate-300 shadow-sm">
            <UserCircle class="w-6 h-6 text-slate-500" />
         </div>
-        <div class="text-left hidden lg:block">
-           <p class="text-xs font-black text-slate-700 leading-none mb-0.5">Xianyu Admin</p>
-           <p class="text-[10px] text-slate-400 font-medium">{{ t('header.accountManagement') }}</p>
-        </div>
+        <span class="hidden text-xs font-medium text-slate-600 lg:inline">{{ t('header.accountManagement') }}</span>
       </Button>
 
       <Button

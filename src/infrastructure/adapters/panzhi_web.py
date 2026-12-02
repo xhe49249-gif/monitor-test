@@ -4,6 +4,7 @@ from html.parser import HTMLParser
 from urllib.parse import urlsplit
 
 from src.infrastructure.adapters.panzhi import PanzhiAdapter
+from src.infrastructure.adapters.panzhi_listing_time import extract_listing_time
 
 BASE = "https://www.pzds.com"
 LIST_URL = BASE + "/goodsList/7/6"
@@ -35,8 +36,14 @@ class DetailPage(HTMLParser):
         self.title_parts = []
         self.description = ""
         self.in_heading = False
+        self.detail_text = []
+        self._ignored_tags = []
 
     def handle_starttag(self, tag, attrs):
+        if tag in {"script", "style", "template", "noscript"}:
+            self._ignored_tags.append(tag)
+        if self._ignored_tags:
+            return
         if tag == "h1":
             self.in_heading = True
         if tag == "meta":
@@ -45,14 +52,22 @@ class DetailPage(HTMLParser):
                 self.meta = attr.get("content") or ""
 
     def handle_endtag(self, tag):
+        if self._ignored_tags:
+            if tag == self._ignored_tags[-1]:
+                self._ignored_tags.pop()
+            return
         if tag == "h1":
             self.in_heading = False
 
     def handle_data(self, data):
+        if self._ignored_tags:
+            return
         if self.in_heading:
             self.title_parts.append(data.strip())
         if re.match(re.escape(self.item_id) + r"\s*号\s*【", data.lstrip()):
             self.description = data.strip()
+        elif not self.in_heading and (text := data.strip()):
+            self.detail_text.append(text)
 
     def record(self):
         identity = re.search(r"商品编号\s*([A-Za-z0-9_-]+)", self.meta)
@@ -107,5 +122,10 @@ def parse_detail(item_id, html):
     page.feed(html)
     record = page.record()
     account = PanzhiAdapter().normalize(record)
+    published_at, published_at_text = extract_listing_time(page.detail_text)
+    if published_at is not None:
+        record["上架时间"] = published_at_text
+        account.published_at = published_at
+        account.published_at_text = published_at_text
     account.source = LIVE_SOURCE
     return record, account

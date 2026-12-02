@@ -1,9 +1,6 @@
 import zhCNExtra from '@/i18n/messages/zh-CN-extra'
 
 const zhCN = {
-  app: {
-    name: '闲鱼智能监控',
-  },
   locale: {
     switchLabel: '切换语言',
     zh: '中文',

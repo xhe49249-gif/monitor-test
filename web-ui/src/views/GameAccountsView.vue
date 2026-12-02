@@ -450,6 +450,7 @@ onMounted(loadAccounts)
             <p class="mt-1 text-xs text-muted-foreground">
               <template v-if="account.source === 'panzhi:web:v1'">
                 {{ t('accountMonitor.collection.title') }}
+                <span> · {{ t('accountMonitor.collection.published', { time: account.published_at ? formatDateTime(account.published_at) : account.published_at_text ?? t('common.unknown') }) }}</span>
                 <span v-if="account.first_seen_at"> · {{ t('accountMonitor.collection.firstSeen', { time: formatDateTime(account.first_seen_at) }) }}</span>
               </template>
               <template v-else>{{ t(`accountMonitor.inputMethod.${account.input_method}`) }}</template>

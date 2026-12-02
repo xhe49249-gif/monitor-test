@@ -3,8 +3,9 @@ import importlib
 import json
 from collections import deque
 from contextlib import contextmanager
+from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from threading import Thread
+from threading import Event, Thread
 from time import monotonic, sleep
 from types import SimpleNamespace
 
@@ -12,6 +13,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from src.api import auth
+from src.infrastructure.adapters.panzhi_inventory import IncompleteInventory, VerificationNeeded
 from src.services import account_notification_delivery as delivery
 
 
@@ -111,49 +113,129 @@ def _deliver():
     asyncio.run(delivery.deliver_pending_account_notifications())
 
 
-def test_panzhi_collection_baseline_rechecks_and_notifies_once(local_app, mock_bark, monkeypatch):
+def _mock_recent(monkeypatch, pages, read_detail):
     from src.services import panzhi_collection as collector
 
-    prices = {"A1": 800, "B2": 600}
-    visible = ["A1"]
+    @contextmanager
+    def source(*, use_account, interactive, on_status):
+        yield pages, read_detail
 
-    def public_page(_session, url):
-        if url == collector.LIST_URL:
-            return "".join(f'<a href="/goodsDetails/{item}/6?from=list">挂牌</a>' for item in visible)
-        item = url.split("/")[-2]
-        return (
-            f'<meta name="description" content="王者荣耀，商品编号{item}，售价：{prices[item]}，">'
-            f'<h1>{item} 号 商品</h1><span>{item} 号 【区服】苹果QQ【皮肤数量】12</span>'
-        )
+    def follow(listing, interactive, on_items, on_status, *, signed_in, stop_at):
+        for page in listing:
+            fresh = []
+            for item in page:
+                if item in stop_at:
+                    if fresh:
+                        on_items(fresh)
+                    return
+                fresh.append(item)
+            if on_items(fresh) is False:
+                return
+        if not listing:
+            raise IncompleteInventory("无法读取最新列表")
 
-    monkeypatch.setattr(collector, "_page", public_page)
+    monkeypatch.setattr(collector, "recent_source", source)
+    monkeypatch.setattr(collector, "_follow_pages", follow)
+    monkeypatch.setattr(collector, "ITEM_DELAY", 0)
+    return collector
+
+
+def _panzhi_detail(item, price, published=None):
+    timestamp = f"<p>上架时间：{published.isoformat(timespec='seconds')}</p>" if published else ""
+    return (
+        f'<meta name="description" content="王者荣耀，商品编号{item}，售价：{price}，">'
+        f'<h1>{item} 号 商品</h1><span>{item} 号 【区服】苹果QQ【皮肤数量】12</span>{timestamp}'
+    )
+
+
+def test_panzhi_collection_matches_each_recent_listing_and_rechecks_prices(local_app, mock_bark, monkeypatch):
+    now = datetime.now(timezone.utc)
+    old, recent = now - timedelta(days=2), now - timedelta(seconds=30)
+    listings = {"A1": (800, old), "B2": (600, recent), "B3": (600, old),
+                "B4": (600, None), "B5": (600, recent)}
+    visible = [["A1"]]
+    checked_commit = False
+
+    def detail(item):
+        nonlocal checked_commit
+        if item == "B3" and not checked_commit:
+            assert len(_events(client)) == 1  # B2 committed before the next detail was read.
+            checked_commit = True
+        return _panzhi_detail(item, *listings[item])
+
+    collector = _mock_recent(monkeypatch, visible, detail)
     endpoint = "/api/collectors/panzhi"
     with local_app() as client:
         plan = _plan(client, "价格监控", {"enabled": True, "notify_price_drop": True, "min_drop_amount": "30"})
         _put(client, f"{NOTIFICATIONS}/settings", {"enabled": True})
-        _put(client, endpoint, {"enabled": True, "interval_minutes": 10})
+        _put(client, endpoint, {"enabled": True, "interval_minutes": 5})
         first = collector.collect(scheduled=True)["last"]
         assert first["added"] == 1 and first["errors"] == []
         assert collector.collect(scheduled=True) is None
         assert _events(client) == []
-        visible[:] = ["B2"]
-        prices["A1"] = 700
+        visible[:] = [["B2", "B3"], ["B4", "B5", "A1"]]
+        listings["A1"] = (700, old)
         second = collector.collect()["last"]
-        assert (second["added"], second["updated"], second["rechecked"]) == (1, 1, 1)
+        assert (second["discovered"], second["added"], second["updated"], second["rechecked"]) == (4, 4, 1, 1)
+        assert second["stage"] == "completed"
         third = collector.collect()["last"]
-        assert third["unchanged"] == 2
+        assert third["discovered"] == third["added"] == 0
         page = client.get(ACCOUNTS).json()
-        assert page["total"] == 2
+        assert page["total"] == 5
         assert all(item["first_seen_at"] and item["server"] == "qq" and item["skin_count"] == 12 for item in page["items"])
+        assert {item["platform_item_id"] for item in page["items"] if item["published_at"] is None} == {"B4"}
         _deliver()
-        assert {(event["plan_id"], event["event_type"]) for event in _events(client)} == {
-            (plan, "first_match"), (plan, "price_drop"),
-        }
-        assert len(mock_bark.calls) == 2
+        events = _events(client)
+        assert all(event["plan_id"] == plan and event["status"] == "sent" for event in events)
+        assert sorted(event["event_type"] for event in events) == ["first_match", "first_match", "price_drop"]
+        assert {event["url"].split("/")[-2] for event in events if event["event_type"] == "first_match"} == {"B2", "B5"}
+        assert len(mock_bark.calls) == 3
         visible.clear()
         failed = collector.collect()
         assert failed["last"]["errors"] and not failed["running"]
-        assert client.get(ACCOUNTS).json()["total"] == 2
+        assert client.get(ACCOUNTS).json()["total"] == 5
+
+
+def test_panzhi_recent_keeps_position_and_committed_alert_on_verification(local_app, monkeypatch):
+    now = datetime.now(timezone.utc)
+    pages = [["A1"], ["A2"], ["A3"]]
+    blocked = False
+    reads = []
+
+    def detail(item):
+        reads.append(item)
+        if blocked and item == "B2":
+            raise VerificationNeeded("需要人工验证")
+        timestamp = now - timedelta(days=2) if item == "A3" else now - timedelta(seconds=30)
+        return _panzhi_detail(item, 600, timestamp)
+
+    collector = _mock_recent(monkeypatch, pages, detail)
+    with local_app() as client:
+        _plan(client, "发布时间", {"enabled": True})
+        _put(client, f"{NOTIFICATIONS}/settings", {"enabled": True})
+        _put(client, "/api/collectors/panzhi", {"enabled": True, "interval_minutes": 5})
+        first = collector.collect_scheduled()["last"]
+        assert first["discovered"] == 3 and len(_events(client)) == 2  # Bootstrap follows a dated burst.
+        pages[:] = [["B1", "B2"], ["A1"]]
+        blocked = True
+        failure = collector.collect()
+        assert (failure["recent"]["stage"], failure["recent"]["added"]) == ("failed", 1)
+        assert failure["required_action"] == "verification"
+        assert failure["schedule_blocked"]
+        assert len(_events(client)) == 3
+        assert collector.collect_scheduled() is None
+
+        blocked = False
+        reads.clear()
+        response = client.post("/api/collectors/panzhi/run?recent=true")
+        assert response.status_code == 202
+        until = monotonic() + 5
+        while collector.status()["running"] and monotonic() < until:
+            sleep(0.01)
+        assert collector.status()["recent"]["stage"] == "completed"
+        assert reads[:2] == ["B1", "B2"]
+        assert len(_events(client)) == 4
+        assert collector.collect()["recent"]["discovered"] == 0
 
 
 def test_full_inventory_resumes_across_pages_and_matches_before_pagination(local_app, monkeypatch):
@@ -162,22 +244,26 @@ def test_full_inventory_resumes_across_pages_and_matches_before_pagination(local
     verified = False
     read = []
 
-    def browse(*, interactive, on_items, on_status):
-        assert interactive
+    @contextmanager
+    def source(*, use_account, interactive, on_status):
+        assert interactive and not use_account
+        yield object(), detail
+
+    def follow(page, interactive, on_items, on_status, *, signed_in, stop_at=()):
+        assert not signed_in
         on_items([f"A{i}" for i in range(10)])
         if not verified:
-            raise collector.VerificationNeeded("需要人工验证")
+            raise VerificationNeeded("需要人工验证")
         on_items([f"A{i}" for i in range(8, 22)])
         on_items([f"A{i}" for i in range(20, 36)])
 
-    def detail(session, url):
-        item = url.split("/")[-2]
+    def detail(item):
         read.append(item)
         price = 100 if item in ("A31", "A35") else 4000
         return f'<meta name="description" content="王者荣耀，商品编号{item}，售价：{price}元"><h1>{item}</h1>'
 
-    monkeypatch.setattr(collector, "browse_inventory", browse)
-    monkeypatch.setattr(collector, "_page", detail)
+    monkeypatch.setattr(collector, "inventory_source", source)
+    monkeypatch.setattr(collector, "_follow_pages", follow)
     monkeypatch.setattr(collector, "ITEM_DELAY", 0)
     with local_app() as client:
         def run():
@@ -192,10 +278,11 @@ def test_full_inventory_resumes_across_pages_and_matches_before_pagination(local
 
         plan_id = _plan(client, "全库匹配", {"enabled": False})
         first = run()
-        assert (first["stage"], first["discovered"], first["processed"]) == ("verification", 10, 10)
+        assert (first["stage"], first["discovered"], first["processed"]) == ("failed", 10, 10)
+        assert client.get(endpoint).json()["required_action"] == "verification"
         verified = True
         full = run()
-        assert (full["stage"], full["discovered"], full["processed"], full["added"]) == ("complete", 36, 36, 36)
+        assert (full["stage"], full["discovered"], full["processed"], full["added"]) == ("completed", 36, 36, 36)
         assert len(read) == len(set(read)) == 36
         assert client.get(ACCOUNTS).json()["total"] == 36
         target = f"{plans}/{plan_id}"
@@ -209,28 +296,28 @@ def test_full_inventory_resumes_across_pages_and_matches_before_pagination(local
 
 def test_waiting_inventory_can_pause_and_resume_without_losing_counts(local_app, monkeypatch):
     from src.services import panzhi_collection as collector
-    waiting = False
+    waiting = Event()
+    check_pause = Event()
 
-    def browse(*, interactive, on_items, on_status):
-        nonlocal waiting
+    @contextmanager
+    def source(*, use_account, interactive, on_status):
         on_status("verification", "等待网站验证")
-        waiting = True
-        while True:
-            with collector.sqlite_connection() as conn:
-                if collector._read(conn).pause_requested:
-                    break
-            sleep(0.01)
+        waiting.set()
+        assert check_pause.wait(timeout=4)
         on_status("reading", "")
+        yield object(), lambda item: pytest.fail(f"paused collector read {item}")
 
-    monkeypatch.setattr(collector, "browse_inventory", browse)
+    monkeypatch.setattr(collector, "inventory_source", source)
     endpoint = "/api/collectors/panzhi"
     with local_app() as client:
         assert client.post(endpoint + "/run").status_code == 202
+        try:
+            assert waiting.wait(timeout=4)
+            assert client.get(endpoint).json()["phase"] == "verification"
+            assert client.post(endpoint + "/pause").status_code == 200
+        finally:
+            check_pause.set()
         until = monotonic() + 4
-        while not waiting and monotonic() < until:
-            sleep(0.01)
-        assert waiting
-        assert client.post(endpoint + "/pause").status_code == 200
         while client.get(endpoint).json()["running"] and monotonic() < until:
             sleep(0.01)
         assert client.get(endpoint).json()["full"]["stage"] == "paused"

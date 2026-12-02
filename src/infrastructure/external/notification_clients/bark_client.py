@@ -59,8 +59,9 @@ class BarkClient(NotificationClient):
             "title": product_data.get("notification_title", message.notification_title),
             "body": product_data.get("notification_body", message.content),
             "level": "timeSensitive",
-            "group": product_data.get("notification_group", "闲鱼监控"),
         }
+        if "notification_group" in product_data:
+            bark_payload["group"] = product_data["notification_group"]
         link = message.mobile_link or message.desktop_link
         if link and link != "#":
             bark_payload["url"] = link

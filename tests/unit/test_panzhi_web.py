@@ -1,3 +1,7 @@
+from datetime import datetime, timedelta, timezone
+
+import pytest
+
 from src.infrastructure.adapters.panzhi_web import parse_detail
 
 
@@ -13,3 +17,57 @@ def test_space_separated_skin_pairs_remain_searchable_by_skin_name():
     assert account.skins[0].quality == "史诗"
     assert account.skins_complete is False
     assert account.epic_count == 2
+
+
+def _detail_with(extra):
+    return f"""
+        <meta name="description" content="王者荣耀，商品编号P1，售价：328，">
+        <h1>P1 号 测试</h1>
+        {extra}
+    """
+
+
+@pytest.mark.parametrize(("details", "displayed", "published_at"), [
+    (
+        "<div><span>商品上架时间：</span><span>2026-12-01 21:42:13</span></div>",
+        "2026-12-01 21:42:13",
+        datetime(2026, 12, 1, 21, 42, 13, tzinfo=timezone(timedelta(hours=8))),
+    ),
+    (
+        "<p>【发布时间】2026年12月1日 9:02</p>",
+        "2026年12月1日 9:02",
+        datetime(2026, 12, 1, 9, 2, tzinfo=timezone(timedelta(hours=8))),
+    ),
+    (
+        '<p>上架时间: <time datetime="2026-12-01T01:02:03.456Z">2026-12-01T01:02:03.456Z</time></p>',
+        "2026-12-01T01:02:03.456Z",
+        datetime(2026, 12, 1, 1, 2, 3, 456000, tzinfo=timezone.utc),
+    ),
+    (
+        "<p>商品发布时间：2026/12/1 09:02:00 +05:30</p>",
+        "2026/12/1 09:02:00 +05:30",
+        datetime(2026, 12, 1, 9, 2, tzinfo=timezone(timedelta(hours=5, minutes=30))),
+    ),
+])
+def test_persists_explicit_listing_time_with_source_timezone(details, displayed, published_at):
+    record, account = parse_detail("P1", _detail_with(details))
+
+    assert record["上架时间"] == displayed
+    assert account.published_at.isoformat() == published_at.isoformat()
+    assert account.published_at_text == displayed
+
+
+@pytest.mark.parametrize("details", [
+    "<p>更新时间：2026-12-01 09:02:00</p><p>2026-12-01 09:02:00</p>",
+    "<p>发布时间：3分钟前</p><p>上架日期：2026-12-01</p>",
+    "<p>发布时间：2026-02-30 09:02:00</p><p>上架时间：2026-12-01T09:02:00+08:60</p>",
+    "<p>发布时间：2026-12-01 09:02:00</p><p>上架时间：2026-12-02 09:02:00</p>",
+    "<script>上架时间：2026-12-01 09:02:00</script><template><p>发布时间：2026-12-01 09:02:00</p></template>",
+    "<p>P1 号 【区服】苹果QQ，发布时间：2026-12-01 09:02:00</p>",
+])
+def test_ignores_unverified_listing_time_without_rejecting_the_product(details):
+    record, account = parse_detail("P1", _detail_with(details))
+
+    assert "上架时间" not in record
+    assert account.published_at is None
+    assert account.published_at_text is None

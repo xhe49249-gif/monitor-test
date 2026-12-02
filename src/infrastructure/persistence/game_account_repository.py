@@ -18,6 +18,7 @@ from src.infrastructure.persistence.sqlite_connection import sqlite_connection
 
 
 AccountObservationsSaved = Callable[[sqlite3.Connection, int, Sequence[GameAccount]], None]
+AccountObservationUnchanged = Callable[[sqlite3.Connection, GameAccount], None]
 
 
 LATEST_ACCOUNT = """
@@ -323,7 +324,10 @@ def save_imported_accounts(
     return len(records)
 
 
-def save_collected_account(conn, record: dict, payload: GameAccountPayload, *, on_saved: AccountObservationsSaved) -> str:
+def save_collected_account(
+    conn, record: dict, payload: GameAccountPayload, *,
+    on_saved: AccountObservationsSaved, on_unchanged: AccountObservationUnchanged | None = None,
+) -> str:
     """Merge observed fields and save a changed listing within the collector's transaction."""
     existing = conn.execute(
         "SELECT id, archived_at FROM game_accounts WHERE platform = ? AND platform_item_id = ?",
@@ -337,6 +341,8 @@ def save_collected_account(conn, record: dict, payload: GameAccountPayload, *, o
         observed = payload.model_dump(exclude_none=True)
         merged = GameAccountPayload.model_validate({**previous_values, **observed})
         if merged == GameAccountPayload.model_validate(previous_values):
+            if on_unchanged is not None:
+                on_unchanged(conn, previous)
             return "unchanged"
         payload = merged
 

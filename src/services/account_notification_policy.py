@@ -2,7 +2,9 @@
 
 import sqlite3
 from collections.abc import Sequence
+from datetime import timedelta, timezone
 from decimal import Decimal, DecimalException, localcontext
+from typing import Literal
 
 from src.domain.models.account_notification import AccountNotificationEventType, AccountPlanNotificationSettings
 from src.domain.models.account_rule import RULE_FIELDS, MonitoringPlan, RuleReason
@@ -18,6 +20,8 @@ from src.services.account_rule_engine import evaluate_plan_account
 _PLATFORMS = {"panzhi": "盼之", "pangxie": "螃蟹账号"}
 _EVENT_TITLES = {"first_match": "首次匹配", "price_drop": "挂牌降价", "important_change": "账号信息变更"}
 _DISPLAY_VALUES = {"qq": "QQ", "wechat": "微信", "android": "安卓", "ios": "苹果"}
+_CHINA_TIME = timezone(timedelta(hours=8))
+FirstMatchPolicy = Literal["history", "disabled", "recent"]
 
 
 def _price_key(price: Decimal) -> str:
@@ -114,6 +118,9 @@ def _queue(
     if change is not None:
         amount, percent = change
         lines.insert(4, f"降价 · ¥{amount}（{percent:.2f}%）")
+    if account.published_at is not None and account.published_at.utcoffset() is not None:
+        published = account.published_at.astimezone(_CHINA_TIME)
+        lines.insert(2, f"上架时间 · {published:%Y-%m-%d %H:%M:%S}（北京时间）")
     if url:
         lines.append(f"原始链接 · {url}")
     enqueue_event(
@@ -124,10 +131,10 @@ def _queue(
 
 
 def evaluate_saved_accounts(
-    conn: sqlite3.Connection, input_id: int, accounts: Sequence[GameAccount], *,
-    notify: bool = True, match_all_plans: bool = False,
+    conn: sqlite3.Connection, input_id: int | None, accounts: Sequence[GameAccount], *,
+    notify: bool = True, match_all_plans: bool = False, first_match: FirstMatchPolicy = "history",
 ) -> None:
-    """Record evaluations and events in the transaction that writes the observations."""
+    """Record evaluations and events. A missing input ID is a recent scan of an unchanged observation."""
     notifications_enabled = get_global_settings(conn=conn).enabled
     if not notifications_enabled and not match_all_plans:
         return
@@ -142,16 +149,23 @@ def evaluate_saved_accounts(
     for account in accounts:
         if account.platform not in MANAGED_ACCOUNT_PLATFORMS:
             continue
-        previous = get_account_before_import(conn, account, input_id)
+        previous = get_account_before_import(conn, account, input_id) if input_id is not None else None
         change = _price_change(previous.price if previous else None, account.price)
         for plan, settings in active:
-            was_matched = bool(settings and settings.enabled and has_matching_history(conn, plan.id, account.id))
+            was_matched = bool(
+                input_id is not None and settings and settings.enabled and has_matching_history(conn, plan.id, account.id)
+            )
             truth, result, reasons = evaluate_plan_account(plan, account)
-            save_match(conn, plan, account, truth, result, reasons)
-            if not notify or not settings or not settings.enabled or result != "match":
+            if input_id is not None:
+                save_match(conn, plan, account, truth, result, reasons)
+            if not settings or not settings.enabled or result != "match":
                 continue
-            if settings.notify_first_match and not was_matched:
+            # A recent listing can have been silently matched by the inventory scan first.
+            # The event's unique key still limits it to one first alert per plan and item.
+            if settings.notify_first_match and (first_match == "recent" or (first_match == "history" and notify and not was_matched)):
                 _queue(conn, plan, account, previous, reasons, "first_match", "first", change)
+            if not notify or input_id is None:
+                continue
             if (
                 settings.notify_price_drop and change is not None and account.price is not None
                 and _meets_drop_settings(settings, account.price, change)

@@ -1,10 +1,13 @@
+import json
+from contextlib import contextmanager
 from unittest.mock import Mock
 
-from src.infrastructure.config.settings import get_panzhi_login
-from src.services import panzhi_collection as collector
-from contextlib import contextmanager
-
 import pytest
+
+from src.infrastructure.adapters import panzhi_inventory as inventory
+from src.infrastructure.config.settings import get_panzhi_login
+from src.infrastructure.persistence.sqlite_bootstrap import bootstrap_sqlite_storage
+from src.services import panzhi_collection as collector
 
 
 def test_local_login_config_precedence(tmp_path, monkeypatch):
@@ -19,35 +22,58 @@ def test_local_login_config_precedence(tmp_path, monkeypatch):
     assert "local-password" not in repr(creds)
 
 
-@pytest.mark.parametrize("stage", ["login", "verification", "paused"])
-def test_account_scheduler_waits_for_manual_resume(monkeypatch, stage):
-    from contextlib import nullcontext
-    state = collector.CollectionState(enabled=True, use_account=True,
-                                      full=collector.InventoryProgress(with_account=True, stage=stage))
-    monkeypatch.setattr(collector, "sqlite_connection", lambda: nullcontext(None))
-    monkeypatch.setattr(collector, "_read", lambda _: state)
-    monkeypatch.setattr(collector, "_claim", lambda *_: pytest.fail("unexpected login retry"))
-    monkeypatch.setattr(collector, "collect", lambda **_: pytest.fail("unexpected fallback"))
+@pytest.mark.parametrize("stage", ["login", "verification"])
+def test_account_scheduler_waits_for_manual_resume(tmp_path, monkeypatch, stage):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("APP_DATABASE_FILE", str(tmp_path / "collector.sqlite3"))
+    bootstrap_sqlite_storage(legacy_config_file=None)
+    legacy_state = {"enabled": True, "use_account": True, "purpose": "full",
+                    "full": {"with_account": True, "stage": stage, "finished_at": 1}}
+    with collector.sqlite_connection() as conn, conn:
+        conn.execute("INSERT INTO app_metadata (key, value) VALUES (?, ?)",
+                     (collector.STATE_KEY, json.dumps(legacy_state)))
+    monkeypatch.setattr(collector, "_run_recent", lambda *_: pytest.fail("unexpected login retry"))
+    status = collector.status()
+    assert status["phase"] == "failed"
+    assert status["required_action"] == stage
+    assert status["schedule_blocked"]
     assert collector.collect_scheduled() is None
+
+
+def test_paused_inventory_does_not_pause_latest_schedule(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("APP_DATABASE_FILE", str(tmp_path / "collector.sqlite3"))
+    bootstrap_sqlite_storage(legacy_config_file=None)
+    legacy_state = {"enabled": True, "use_account": True, "purpose": "full",
+                    "full": {"with_account": True, "stage": "paused", "finished_at": 1}}
+    with collector.sqlite_connection() as conn, conn:
+        conn.execute("INSERT INTO app_metadata (key, value) VALUES (?, ?)",
+                     (collector.STATE_KEY, json.dumps(legacy_state)))
+
+    @contextmanager
+    def account_recent(*, use_account, interactive, on_status):
+        assert use_account and not interactive
+        yield [], Mock()
+
+    monkeypatch.setattr(collector, "recent_source", account_recent)
+    monkeypatch.setattr(collector, "_follow_pages", Mock())
+    state = collector.collect_scheduled()
+    assert state["recent"]["stage"] == "completed"
+    assert state["full"]["stage"] == "paused"
 
 
 def test_recent_account_mode_reads_listing_and_details_in_the_same_session(monkeypatch):
     page = object()
     fetch = Mock(return_value="detail")
+
     @contextmanager
     def signed_in(**options):
         assert options["latest"] and not options["interactive"]
         yield page, fetch
 
-    monkeypatch.setattr(collector, "account_source", signed_in)
-    monkeypatch.setattr(collector, "_ids", lambda active: ["A1"] if active is page else [])
-    monkeypatch.setattr(collector, "_watchlist", lambda _: [])
-    monkeypatch.setattr(collector, "parse_detail", lambda item, html: (item, html))
-    monkeypatch.setattr(collector.time, "sleep", lambda _: None)
-    records = []
-    report = collector.RunReport()
-    collector._fetch(collector.CollectionState(use_account=True), report, records)
-    assert records == [("A1", "detail")]
-    assert report.discovered == 1
+    monkeypatch.setattr(inventory, "account_source", signed_in)
+    with inventory.recent_source(use_account=True, interactive=False, on_status=Mock()) as (listing, read_detail):
+        assert listing is page
+        assert read_detail("A1") == "detail"
     fetch.assert_called_once_with("A1")
 
