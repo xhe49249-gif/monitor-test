@@ -14,8 +14,9 @@ const routes = [
   {
     path: '/',
     component: MainLayout,
-    redirect: '/dashboard',
+    redirect: { name: 'GameAccounts' },
     children: [
+      /* 闲鱼管理页面暂时停用，保留路由以便恢复。
       {
         path: 'dashboard',
         name: 'Dashboard',
@@ -34,6 +35,7 @@ const routes = [
         component: () => import('@/views/AccountsView.vue'),
         meta: { titleKey: 'routes.accounts', requiresAuth: true },
       },
+      */
       {
         path: 'game-accounts',
         name: 'GameAccounts',
@@ -46,6 +48,7 @@ const routes = [
         component: () => import('@/views/MonitoringPlansView.vue'),
         meta: { titleKey: 'accountMonitor.plansTitle', requiresAuth: true },
       },
+      /*
       {
         path: 'results',
         name: 'Results',
@@ -58,6 +61,7 @@ const routes = [
         component: () => import('@/views/LogsView.vue'),
         meta: { titleKey: 'routes.logs', requiresAuth: true },
       },
+      */
       {
         path: 'settings',
         name: 'Settings',
@@ -94,7 +98,7 @@ router.beforeEach(async (to) => {
     return { name: 'Login', query: { redirect: to.fullPath } }
   }
   if (to.name === 'Login' && isAuthenticated.value) {
-    return { name: 'Dashboard' }
+    return { name: 'GameAccounts' }
   }
 })
 

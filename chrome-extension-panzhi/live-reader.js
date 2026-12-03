@@ -178,9 +178,9 @@ function readPanzhiPage(doc = document, pageUrl = doc.location.href) {
   const counts = {};
   const countSources = {};
   const countConflicts = [];
-  for (const category of ["荣耀典藏", "无双", "传说", "史诗"]) {
+  for (const category of ["荣耀典藏", "无双", "珍品无双", "传说", "珍品传说", "史诗"]) {
     const titleCount = labeledCount(`${category}(?:皮肤(?:数量|数)?)?`);
-    const assetCount = skinDetails.find((group) => group.分类 === category)?.已拥有 ?? null;
+    const assetCount = skinDetails.find((group) => group.分类 === category || group.分类 === category + "皮肤")?.已拥有 ?? null;
     counts[category] = assetCount ?? titleCount;
     countSources[category] = assetCount !== null ? "资产区" : titleCount !== null ? "商品标题" : null;
     if (assetCount !== null && titleCount !== null && assetCount !== titleCount) {

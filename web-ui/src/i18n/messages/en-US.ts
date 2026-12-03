@@ -54,7 +54,7 @@ const enUS = {
     countdownSeconds: '{seconds}s',
   },
   header: {
-    goHome: 'Go to dashboard',
+    goHome: 'Go to home page',
     openAccounts: 'Open account management',
     openNavigation: 'Open navigation menu',
     openNotifications: 'Open notification settings',

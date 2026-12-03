@@ -20,7 +20,7 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import { formatDateTime } from '@/i18n'
 import type { Task } from '@/types/task'
 import type {
-  AccountRule, GameAccount, MatchOutcome, MatchPage, MonitoringPlan, PlanVersion, RuleField, UnknownPolicy,
+  AccountRule, GameAccount, MatchOutcome, MatchPage, MatchResult, MonitoringPlan, PlanVersion, RuleField, UnknownPolicy,
 } from '@/types/accountMonitor'
 
 const { t, te } = useI18n()
@@ -150,6 +150,10 @@ const mode = ref<'history' | 'run'>('history')
 const accountId = ref<string | number>('')
 const evaluatedAccountId = ref<number | null>(null)
 const checking = ref(false)
+const auditOpen = ref(false)
+const singleResult = ref<MatchResult | null>(null)
+const candidatesRevision = ref(0)
+let matchRequest = 0
 
 function taskLabel(id: number | null) {
   if (id === null) return t('accountMonitor.standalone')
@@ -162,6 +166,10 @@ function ruleFieldLabel(name: string) {
 }
 
 async function choosePlan(id: number) {
+  ++matchRequest
+  checking.value = false
+  auditOpen.value = false
+  singleResult.value = null
   selectedId.value = id
   versions.value = []
   matches.value = null
@@ -169,11 +177,8 @@ async function choosePlan(id: number) {
   accountId.value = ''
   error.value = ''
   try {
-    const [planVersions, planMatches] = await Promise.all([listPlanVersions(id), listPlanMatches(id, 0, pageSize)])
-    if (selectedId.value === id) {
-      versions.value = planVersions
-      matches.value = planMatches
-    }
+    const planVersions = await listPlanVersions(id)
+    if (selectedId.value === id) versions.value = planVersions
   } catch (err) {
     if (selectedId.value === id) error.value = (err as Error).message
   }
@@ -290,27 +295,39 @@ async function archivePlan() {
 async function showMatches(nextMode: 'history' | 'run', offset: number, target: number | null = null) {
   if (selectedId.value === null) return
   const id = selectedId.value
+  const request = ++matchRequest
   checking.value = true
   error.value = ''
   try {
     const data = nextMode === 'history'
       ? await listPlanMatches(id, offset, pageSize)
       : await evaluateMonitoringPlan(id, target, offset, pageSize)
-    if (selectedId.value === id) {
+    if (request === matchRequest && selectedId.value === id) {
       mode.value = nextMode
       matches.value = data
       evaluatedAccountId.value = target
+      return data
     }
   } catch (err) {
-    if (selectedId.value === id) error.value = (err as Error).message
+    if (request === matchRequest && selectedId.value === id) error.value = (err as Error).message
   } finally {
-    checking.value = false
+    if (request === matchRequest) checking.value = false
   }
 }
 
-function runPlan() {
+async function runPlan() {
   const text = String(accountId.value).trim()
-  return showMatches('run', 0, text ? Number(text) : null)
+  const target = text ? Number(text) : null
+  auditOpen.value = false
+  const data = await showMatches('run', 0, target)
+  if (!data) return
+  singleResult.value = target === null ? null : data.items[0] ?? null
+  if (target === null) candidatesRevision.value++
+}
+
+function toggleAudit() {
+  auditOpen.value = !auditOpen.value
+  if (auditOpen.value && !matches.value) void showMatches('history', 0)
 }
 
 onMounted(() => {
@@ -398,46 +415,58 @@ onUnmounted(() => window.removeEventListener('storage', onStorage))
           </details>
         </section>
 
-        <CurrentPlanCandidates :plan-id="selectedPlan.id" :version="selectedPlan.version" />
+        <CurrentPlanCandidates v-if="!singleResult" :key="candidatesRevision" :plan-id="selectedPlan.id" :version="selectedPlan.version" />
+        <section v-else class="app-surface space-y-3 p-4 sm:p-5" aria-live="polite">
+          <h2 class="font-semibold">{{ t('accountMonitor.singleScreening', { id: singleResult.account_id }) }}</h2>
+          <p v-if="singleResult.result === 'match'" class="text-sm font-semibold">{{ singleResult.account_title ?? t('accountMonitor.accountId', { id: singleResult.account_id }) }}</p>
+          <p v-else class="text-sm text-muted-foreground">{{ t(singleResult.result === 'review' ? 'accountMonitor.singlePending' : 'accountMonitor.singleNoMatch') }}</p>
+        </section>
         <section class="app-surface space-y-3 p-4 sm:p-5">
-          <header class="flex flex-wrap items-center justify-between gap-2">
-            <h2 class="flex items-center gap-2 font-semibold"><ListFilter class="size-4 text-primary" />{{ t(mode === 'run' ? 'accountMonitor.runResults' : 'accountMonitor.matchHistory') }}</h2>
-            <Button v-if="mode === 'run'" variant="outline" size="sm" :disabled="checking" @click="showMatches('history', 0)">{{ t('accountMonitor.matchHistory') }}</Button>
-          </header>
-          <p v-if="!matches || !matches.items.length" class="py-5 text-sm text-muted-foreground">
-            {{ t(mode === 'run' ? 'accountMonitor.noEvaluationAccounts' : 'accountMonitor.noMatches') }}
-          </p>
-          <ul v-else class="divide-y">
-            <li v-for="(match, index) in matches.items" :key="`${match.account_id}-${match.version}-${index}`" class="space-y-2 py-3">
-              <div class="flex flex-wrap items-center justify-between gap-2">
-                <p class="min-w-0 break-words text-sm font-semibold">{{ match.account_title ?? t('accountMonitor.accountId', { id: match.account_id }) }}</p>
-                <span class="rounded-full px-2.5 py-1 text-xs font-semibold" :class="outcomeClass[match.result]">{{ t(`accountMonitor.result.${match.result}`) }}</span>
+          <button type="button" class="flex items-center gap-2 text-sm font-medium text-primary" :aria-expanded="auditOpen"
+            aria-controls="plan-screening-audit" @click="toggleAudit">
+            <ListFilter class="size-4" />{{ t('accountMonitor.screeningAudit') }}
+          </button>
+          <div v-if="auditOpen" id="plan-screening-audit" class="space-y-3">
+            <header class="flex flex-wrap items-center justify-between gap-2">
+              <h2 class="font-semibold">{{ t(mode === 'run' ? 'accountMonitor.runResults' : 'accountMonitor.matchHistory') }}</h2>
+              <Button v-if="mode === 'run'" variant="outline" size="sm" :disabled="checking" @click="showMatches('history', 0)">{{ t('accountMonitor.matchHistory') }}</Button>
+            </header>
+            <p v-if="checking" class="py-5 text-sm text-muted-foreground">{{ t('common.loading') }}</p>
+            <p v-else-if="!matches || !matches.items.length" class="py-5 text-sm text-muted-foreground">
+              {{ t(mode === 'run' ? 'accountMonitor.noEvaluationAccounts' : 'accountMonitor.noMatches') }}
+            </p>
+            <ul v-else class="divide-y">
+              <li v-for="(match, index) in matches.items" :key="`${match.account_id}-${match.version}-${index}`" class="space-y-2 py-3">
+                <div class="flex flex-wrap items-center justify-between gap-2">
+                  <p class="min-w-0 break-words text-sm font-semibold">{{ match.account_title ?? t('accountMonitor.accountId', { id: match.account_id }) }}</p>
+                  <span class="rounded-full px-2.5 py-1 text-xs font-semibold" :class="outcomeClass[match.result]">{{ t(`accountMonitor.result.${match.result}`) }}</span>
+                </div>
+                <p class="text-xs text-muted-foreground">
+                  {{ t('accountMonitor.version', { version: match.version }) }} · {{ t(`accountMonitor.truth.${match.truth}`) }}
+                  <span v-if="match.evaluated_at"> · {{ formatDateTime(match.evaluated_at, { dateStyle: 'short', timeStyle: 'short' }) }}</span>
+                </p>
+                <p v-for="pref in match.reasons.filter(r => r.field === 'preferred_skins')" :key="pref.path"
+                  class="text-xs" :class="pref.truth === 'true' ? 'font-medium text-emerald-700 dark:text-emerald-300' : 'text-muted-foreground'">{{ pref.message }}</p>
+                <details v-if="match.reasons.some(r => r.field !== 'preferred_skins')" class="text-sm">
+                  <summary class="cursor-pointer text-primary">{{ t('accountMonitor.reasons') }}</summary>
+                  <ul class="mt-2 space-y-1 border-l-2 pl-3">
+                    <li v-for="reason in match.reasons.filter(r => r.field !== 'preferred_skins')" :key="reason.path" class="break-words text-xs">
+                      <span class="font-medium">{{ t(`accountMonitor.truth.${reason.truth}`) }}</span>
+                      <span v-if="reason.field"> · {{ ruleFieldLabel(reason.field) }}</span>
+                      <span class="text-muted-foreground"> · {{ reason.message }}</span>
+                    </li>
+                  </ul>
+                </details>
+              </li>
+            </ul>
+            <footer v-if="matches && matches.total > 0" class="flex flex-wrap items-center justify-between gap-3 border-t pt-3">
+              <p class="text-xs text-muted-foreground">{{ t('accountMonitor.page', { from: matches.offset + 1, to: Math.min(matches.offset + matches.limit, matches.total), total: matches.total }) }}</p>
+              <div class="flex gap-2">
+                <Button variant="outline" size="sm" :disabled="checking || matches.offset === 0" @click="showMatches(mode, Math.max(0, matches.offset - matches.limit), evaluatedAccountId)">{{ t('accountMonitor.previous') }}</Button>
+                <Button variant="outline" size="sm" :disabled="checking || matches.offset + matches.limit >= matches.total" @click="showMatches(mode, matches.offset + matches.limit, evaluatedAccountId)">{{ t('accountMonitor.next') }}</Button>
               </div>
-              <p class="text-xs text-muted-foreground">
-                {{ t('accountMonitor.version', { version: match.version }) }} · {{ t(`accountMonitor.truth.${match.truth}`) }}
-                <span v-if="match.evaluated_at"> · {{ formatDateTime(match.evaluated_at, { dateStyle: 'short', timeStyle: 'short' }) }}</span>
-              </p>
-              <p v-for="pref in match.reasons.filter(r => r.field === 'preferred_skins')" :key="pref.path"
-                class="text-xs" :class="pref.truth === 'true' ? 'font-medium text-emerald-700 dark:text-emerald-300' : 'text-muted-foreground'">{{ pref.message }}</p>
-              <details v-if="match.reasons.some(r => r.field !== 'preferred_skins')" class="text-sm">
-                <summary class="cursor-pointer text-primary">{{ t('accountMonitor.reasons') }}</summary>
-                <ul class="mt-2 space-y-1 border-l-2 pl-3">
-                  <li v-for="reason in match.reasons.filter(r => r.field !== 'preferred_skins')" :key="reason.path" class="break-words text-xs">
-                    <span class="font-medium">{{ t(`accountMonitor.truth.${reason.truth}`) }}</span>
-                    <span v-if="reason.field"> · {{ ruleFieldLabel(reason.field) }}</span>
-                    <span class="text-muted-foreground"> · {{ reason.message }}</span>
-                  </li>
-                </ul>
-              </details>
-            </li>
-          </ul>
-          <footer v-if="matches && matches.total > 0" class="flex flex-wrap items-center justify-between gap-3 border-t pt-3">
-            <p class="text-xs text-muted-foreground">{{ t('accountMonitor.page', { from: matches.offset + 1, to: Math.min(matches.offset + matches.limit, matches.total), total: matches.total }) }}</p>
-            <div class="flex gap-2">
-              <Button variant="outline" size="sm" :disabled="checking || matches.offset === 0" @click="showMatches(mode, Math.max(0, matches.offset - matches.limit), evaluatedAccountId)">{{ t('accountMonitor.previous') }}</Button>
-              <Button variant="outline" size="sm" :disabled="checking || matches.offset + matches.limit >= matches.total" @click="showMatches(mode, matches.offset + matches.limit, evaluatedAccountId)">{{ t('accountMonitor.next') }}</Button>
-            </div>
-          </footer>
+            </footer>
+          </div>
         </section>
       </div>
     </div>

@@ -12,6 +12,7 @@ from src.api import auth
 from src.app import app
 from src.infrastructure.persistence.sqlite_bootstrap import (
     GAME_ACCOUNT_MIGRATION_KEY,
+    PANZHI_PREMIUM_SKINS_KEY,
     bootstrap_sqlite_storage,
 )
 from src.infrastructure.persistence.sqlite_connection import init_schema, sqlite_connection
@@ -91,6 +92,30 @@ def test_skin_catalog_uses_latest_listings_and_matches_legacy_panzhi_spelling(ac
     assert _evaluate(client, plan, account)["result"] == "match"
     assert client.delete(f"{ACCOUNTS}/{older['id']}").status_code == 204
     assert "史诗" not in catalog()
+
+
+def test_old_panzhi_premium_names_appear_in_picker_and_previously_evaluated_plan(account_client):
+    client = account_client
+    _login(client)
+    old = {"platform": "panzhi", "platform_item_id": "P1", "source": "panzhi:web:v1",
+           "description": "P1 号 【珍品无双】1 英雄甲_甲【珍品传说】1 英雄乙_乙【传说皮肤】1 英雄丙_丙",
+           "skins": [{"quality": "传说", "name": "丙"}], "skins_complete": False}
+    _post(client, f"{ACCOUNTS}/import", {"format": "json", "content": json.dumps([old], ensure_ascii=False)})
+    plan = _create_plan(client, "包含珍品", _condition("skins", "all_of", ["甲", "乙"]))
+    account = client.get(ACCOUNTS).json()["items"][0]
+    assert _evaluate(client, plan, account)["result"] == "review"
+    with sqlite_connection() as conn, conn:
+        conn.execute("DELETE FROM app_metadata WHERE key=?", (PANZHI_PREMIUM_SKINS_KEY,))
+    bootstrap_sqlite_storage()
+    bootstrap_sqlite_storage()
+    catalog = {g["quality"]: g["names"] for g in client.get(f"{ACCOUNTS}/skin-catalog").json()}
+    assert catalog == {"珍品无双": ["甲"], "珍品传说": ["乙"], "传说": ["丙"]}
+    assert client.get(f"{PLANS}/{plan['id']}/candidates").json()["total"] == 1
+    recovered = client.get(f"{ACCOUNTS}/{account['id']}").json()
+    assert (recovered["premium_wushuang_count"], recovered["premium_legendary_count"]) == (1, 1)
+    with sqlite_connection() as conn:
+        captures = conn.execute("SELECT received_at, raw_content FROM game_account_inputs ORDER BY id").fetchall()
+        assert len(captures) == 2 and tuple(captures[0]) == tuple(captures[1])
 
 
 def test_task_plans_match_same_account_independently_and_version_results(account_client):

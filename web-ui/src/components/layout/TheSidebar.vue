@@ -1,17 +1,8 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import { RouterLink } from 'vue-router'
-import { 
-  LayoutDashboard, 
-  ListTodo, 
-  Users, 
-  Gamepad2,
-  ListFilter,
-  Layers, 
-  Terminal, 
-  Settings2,
-  ChevronRight
-} from 'lucide-vue-next'
+import { ChevronRight, Gamepad2, ListFilter, Settings2 } from 'lucide-vue-next'
+// import { LayoutDashboard, Layers, ListTodo, Terminal, Users } from 'lucide-vue-next'
 import { useWebSocket } from '@/composables/useWebSocket'
 import { useI18n } from 'vue-i18n'
 
@@ -22,13 +13,13 @@ const { isConnected } = useWebSocket()
 const { t } = useI18n()
 
 const navItems = computed(() => [
-  { to: '/dashboard', label: t('sidebar.dashboard'), icon: LayoutDashboard },
-  { to: '/tasks', label: t('sidebar.tasks'), icon: ListTodo },
-  { to: '/accounts', label: t('sidebar.accounts'), icon: Users },
+  // { to: '/dashboard', label: t('sidebar.dashboard'), icon: LayoutDashboard },
+  // { to: '/tasks', label: t('sidebar.tasks'), icon: ListTodo },
+  // { to: '/accounts', label: t('sidebar.accounts'), icon: Users },
   { to: '/game-accounts', label: t('accountMonitor.accountsTitle'), icon: Gamepad2 },
   { to: '/monitoring-plans', label: t('accountMonitor.plansTitle'), icon: ListFilter },
-  { to: '/results', label: t('sidebar.results'), icon: Layers },
-  { to: '/logs', label: t('sidebar.logs'), icon: Terminal },
+  // { to: '/results', label: t('sidebar.results'), icon: Layers },
+  // { to: '/logs', label: t('sidebar.logs'), icon: Terminal },
   { to: '/settings', label: t('sidebar.settings'), icon: Settings2 },
 ])
 

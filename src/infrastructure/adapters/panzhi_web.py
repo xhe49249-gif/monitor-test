@@ -11,6 +11,25 @@ LIST_URL = BASE + "/goodsList/7/6"
 ITEM_ID = re.compile(r"[A-Za-z0-9_-]{1,64}")
 DETAIL_PATH = re.compile(r"/goodsDetails/([A-Za-z0-9_-]{1,64})/6/?")
 LIVE_SOURCE = "panzhi:web:v1"
+PREMIUM_SKIN_FIELDS = {"珍品无双": "premium_wushuang_count", "珍品传说": "premium_legendary_count"}
+
+
+def skin_group_details(value):
+    parts = value.strip().split(maxsplit=1)
+    if not parts or not re.fullmatch(r"[0-9]{1,9}", parts[0]):
+        return None, []
+    count = int(parts[0])
+    if not count or len(parts) < 2:
+        return count, []
+    names = re.split(r"[（(]具体请以", parts[1], maxsplit=1)[0]
+    entries = []
+    for token in re.split(r"[，、,]|\s+(?=[^\s，、,_]+_)", names):
+        full = token.strip()
+        if not full or len(full) > 500:
+            continue
+        hero, _, name = full.partition("_")
+        entries.append({"名称": name or full, "别名": [full] if hero and name else []})
+    return count, entries
 
 
 class ListingLinks(HTMLParser):
@@ -91,26 +110,20 @@ class DetailPage(HTMLParser):
                 data[field] = value
         skin_groups = {}
         for label, value in fields.items():
-            if not label.endswith("皮肤"):
+            quality = label.removesuffix("皮肤")
+            if not label.endswith("皮肤") and quality not in PREMIUM_SKIN_FIELDS:
                 continue
-            count, _, names = value.strip().partition(" ")
-            if not count.isdecimal():
+            count, entries = skin_group_details(value)
+            if count is None:
                 continue
-            # Some listings separate hero_skin pairs with spaces; others use Chinese commas.
-            entries = []
-            names = re.split(r"[（(]具体请以", names, maxsplit=1)[0]
-            for token in re.split(r"[，、,]|\s+(?=[^\s，、,_]+_)", names):
-                full = token.strip()
-                if not full or len(full) > 500:
-                    continue
-                hero, separator, name = full.partition("_")
-                entries.append({"名称": name if separator and name else full,
-                                "别名": [full] if hero and name else []})
-            if entries:
-                quality = label.removesuffix("皮肤") if label in ("传说皮肤", "史诗皮肤", "无双皮肤") else label
-                skin_groups[quality] = entries
-            if label in ("传说皮肤", "史诗皮肤", "无双皮肤"):
+            if quality in PREMIUM_SKIN_FIELDS:
+                data[quality] = count
+            elif label in ("传说皮肤", "史诗皮肤", "无双皮肤"):
                 data[label] = count
+            else:
+                quality = label
+            if entries:
+                skin_groups[quality] = entries
         if skin_groups:
             data["皮肤明细"] = skin_groups
         data["皮肤清单完整"] = False

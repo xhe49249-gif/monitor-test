@@ -79,6 +79,10 @@ async function run(browser, site) {
   assert.deepEqual(rows.slice(0, 3).map((row) => row.商品链接), ids.map((id) => site.origin + detailPath(id)));
   assert.deepEqual(rows.slice(3).map((row) => row.挂牌价格), ids.map((id) => prices[id]));
   assert.deepEqual(rows.slice(3).map((row) => row.皮肤清单完整), [true, true, true]);
+  assert.equal(rows[3].珍品无双, 0);
+  assert.equal(rows[3].分类数量来源.珍品无双, '商品标题');
+  assert.equal(rows[3].珍品传说, 0);
+  assert.equal(rows[3].分类数量来源.珍品传说, '资产区');
   assert.equal(await page.evaluate(`chrome.tabs.get(${midway.tabId}).then(() => true, () => false)`), false);
   assert.equal(await page.evaluate(`chrome.tabs.query({active:true,windowId:${current.id}}).then(tabs=>tabs[0].id)`), original.id);
   assert.deepEqual(await readFocus(), initialFocus);

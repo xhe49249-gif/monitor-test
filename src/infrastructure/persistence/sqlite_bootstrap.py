@@ -12,6 +12,7 @@ from src.domain.models.task import legacy_task_payload
 from src.infrastructure.persistence.account_notification_schema import ACCOUNT_NOTIFICATION_SCHEMA
 from src.infrastructure.persistence.game_account_schema import GAME_ACCOUNT_SCHEMA, PANZHI_EXTENSION_RECEIPTS_SCHEMA
 from src.infrastructure.persistence.monitoring_plan_schema import MONITORING_PLAN_SCHEMA
+from src.infrastructure.persistence.panzhi_premium_skins_migration import restore_panzhi_premium_skins
 from src.infrastructure.persistence.sqlite_connection import (
     TASK_ID_SEQUENCE_KEY,
     TASKS_SCHEMA,
@@ -39,6 +40,7 @@ ACCOUNT_NOTIFICATION_MIGRATION_KEY = "migration:account_notifications_v1"
 BARK_TEST_MIGRATION_KEY = "migration:bark_push_tests_v1"
 MATCH_LOOKUP_KEY = "migration:current_plan_match_index_v1"
 PREFERRED_SKINS_MIGRATION_KEY = "migration:plan_preferred_skins_v1"
+PANZHI_PREMIUM_SKINS_KEY = "migration:panzhi_premium_skins_v1"
 TASK_COLUMNS = (
     "id", "task_name", "enabled", "keyword", "description", "max_pages",
     "personal_only", "min_price", "max_price", "cron", "account_state_file",
@@ -84,6 +86,9 @@ def bootstrap_sqlite_storage(
             if not _bootstrap_completed(conn, PANZHI_EXTENSION_MIGRATION_KEY):
                 conn.execute(PANZHI_EXTENSION_RECEIPTS_SCHEMA)
                 _mark_bootstrap_completed(conn, PANZHI_EXTENSION_MIGRATION_KEY)
+            if not _bootstrap_completed(conn, PANZHI_PREMIUM_SKINS_KEY):
+                restore_panzhi_premium_skins(conn)
+                _mark_bootstrap_completed(conn, PANZHI_PREMIUM_SKINS_KEY)
             conn.execute(
                 """
                 INSERT OR IGNORE INTO app_metadata(key, value)
@@ -107,6 +112,7 @@ def _is_bootstrapped(conn) -> bool:
         SNAPSHOTS_BOOTSTRAP_KEY,
         GAME_ACCOUNT_MIGRATION_KEY,
         PANZHI_EXTENSION_MIGRATION_KEY,
+        PANZHI_PREMIUM_SKINS_KEY,
         ACCOUNT_NOTIFICATION_MIGRATION_KEY,
         BARK_TEST_MIGRATION_KEY,
         PREFERRED_SKINS_MIGRATION_KEY,

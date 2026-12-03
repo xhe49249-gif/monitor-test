@@ -27,6 +27,18 @@ def _detail_with(extra):
     """
 
 
+@pytest.mark.parametrize("suffix", ["", "皮肤"])
+def test_premium_sections_keep_names_counts_and_aliases(suffix):
+    details = (f"<p>P1 号 【珍品无双{suffix}】 2 英雄甲_皮肤甲 英雄乙_皮肤乙"
+               f"【珍品传说{suffix}】0【无双皮肤】1 英雄丙_皮肤丙【拥有天幕】1 特效甲</p>")
+    _, account = parse_detail("P1", _detail_with(details))
+    assert (account.premium_wushuang_count, account.premium_legendary_count, account.wushuang_count) == (2, 0, 1)
+    assert [(skin.name, skin.quality) for skin in account.skins] == [
+        ("皮肤甲", "珍品无双"), ("皮肤乙", "珍品无双"), ("皮肤丙", "无双"),
+    ]
+    assert account.skins[0].aliases == ["英雄甲_皮肤甲"]
+
+
 @pytest.mark.parametrize(("details", "displayed", "published_at"), [
     (
         "<div><span>商品上架时间：</span><span>2026-12-01 21:42:13</span></div>",

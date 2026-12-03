@@ -62,6 +62,7 @@ const importPlaceholders: Record<ImportMode, string> = {
 }
 
 const accounts = ref<GameAccount[]>([])
+const showPlaywrightControls = ref(false)
 const total = ref(0)
 const offset = ref(0)
 const filters = ref(emptyGameAccountFilters())
@@ -349,7 +350,16 @@ onMounted(loadAccounts)
       </div>
     </header>
 
-    <PanzhiCollection @collected="loadAccounts" />
+    <section class="app-surface space-y-2 p-4">
+      <h2 class="font-semibold">{{ t('accountMonitor.collection.extensionTitle') }}</h2>
+      <p class="text-sm">{{ t('accountMonitor.collection.extensionGuide') }}</p>
+      <details @toggle="showPlaywrightControls = ($event.currentTarget as HTMLDetailsElement).open">
+        <summary class="w-fit cursor-pointer text-sm text-muted-foreground">
+          {{ t('accountMonitor.collection.playwrightControls') }}
+        </summary>
+        <PanzhiCollection v-if="showPlaywrightControls" class="mt-3" @collected="loadAccounts" />
+      </details>
+    </section>
 
     <p v-if="error" class="app-alert-error whitespace-pre-line" role="alert">{{ error }}</p>
     <p v-if="notice" class="text-sm text-emerald-700 dark:text-emerald-400" role="status">{{ notice }}</p>
