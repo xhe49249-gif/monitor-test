@@ -10,9 +10,10 @@ from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
-from src.domain.models.game_account import MANAGED_ACCOUNT_PLATFORMS, GameAccountPayload, InputMethod
+from src.domain.models.game_account import MANAGED_ACCOUNT_PLATFORMS, GameAccount, GameAccountPayload, InputMethod
 from src.infrastructure.adapters.crab import CrabAdapter, CrabConversionError
 from src.infrastructure.adapters.panzhi import PanzhiAdapter, PanzhiConversionError
+from src.infrastructure.adapters.panzhi_extension import DETAIL_SOURCE, PanzhiExtensionAdapter
 from src.infrastructure.adapters.xianyu import XianyuAdapter, XianyuConversionError
 from src.infrastructure.persistence.game_account_repository import save_imported_accounts
 from src.services.account_notification_policy import evaluate_saved_accounts
@@ -22,10 +23,11 @@ MAX_IMPORT_BYTES = 2_000_000
 MAX_IMPORT_ROWS = 1_000
 _JSON_WHITESPACE = re.compile(r"[ \t\r\n]*")
 ImportFormat = Literal["csv", "json", "jsonl"]
-ImportAdapter = Literal["panzhi", "xianyu", "crab"]
+ImportAdapter = Literal["panzhi", "panzhi_extension", "xianyu", "crab"]
 _NORMALIZE_ACCOUNT = {
     None: GameAccountPayload.model_validate,
     "panzhi": PanzhiAdapter().normalize,
+    "panzhi_extension": PanzhiExtensionAdapter().normalize,
     "xianyu": XianyuAdapter().normalize,
     "crab": CrabAdapter().normalize,
 }
@@ -37,7 +39,7 @@ class AccountImportRequest(BaseModel):
     format: ImportFormat
     content: Annotated[str, Field(min_length=1, max_length=MAX_IMPORT_BYTES)]
     adapter: ImportAdapter | None = Field(
-        default=None, description="用于本地盼之、闲鱼或螃蟹商品。省略此项时使用统一账号字段。"
+        default=None, description="用于本地盼之、盼之扩展、闲鱼或螃蟹商品。省略此项时使用统一账号字段。"
     )
     supported_platforms_only: bool = False
 
@@ -225,11 +227,53 @@ def original_account_input(raw_content: bytes, method: InputMethod, row: int) ->
     raise ImportDocumentError("无法定位该观测的原始 JSON 记录。")
 
 
+def merge_panzhi_extension_observation(previous: GameAccount, incoming: GameAccountPayload) -> GameAccountPayload:
+    """Apply fresh list fields and use detail fields to supplement the listing."""
+    values = previous.model_dump(include=set(GameAccountPayload.model_fields))
+    updates = incoming.model_dump(exclude_none=True, exclude={"field_sources", "field_conflicts", "source"})
+    if incoming.source == DETAIL_SOURCE:
+        updates = {name: value for name, value in updates.items() if values[name] in (None, value)}
+        if "skins" in updates and previous.skins is None and incoming.skins_complete is not None:
+            updates["skins_complete"] = incoming.skins_complete
+    if "published_at_text" in updates and incoming.published_at != updates.get("published_at", previous.published_at):
+        updates.pop("published_at_text")
+    if "skins_complete" in updates and incoming.skins != previous.skins and "skins" not in updates:
+        updates.pop("skins_complete")
+
+    sources = dict(previous.field_sources or {})
+    incoming_sources = incoming.field_sources or {}
+    incoming_conflicts = incoming.field_conflicts or {}
+    conflicts = {**(previous.field_conflicts or {}), **incoming_conflicts}
+    for name, value in updates.items():
+        if name in conflicts:
+            continue
+        old_sources = sources.get(name, []) if value == values[name] else []
+        combined = list(dict.fromkeys([*old_sources, *incoming_sources.get(name, [])]))
+        if combined:
+            sources[name] = combined
+        else:
+            sources.pop(name, None)
+    for name in conflicts:
+        if name in values:
+            updates[name] = None
+        if name in incoming_conflicts and name in incoming_sources:
+            sources[name] = incoming_sources[name]
+
+    merged = {**values, **updates}
+    if merged["skins_complete"] is True and merged["skin_count"] is not None:
+        if len(merged["skins"] or []) != merged["skin_count"]:
+            merged["skins_complete"] = False
+            sources.pop("skins_complete", None)
+    return GameAccountPayload.model_validate({
+        **merged, "source": incoming.source, "field_sources": sources or None, "field_conflicts": conflicts or None,
+    })
+
+
 def import_game_accounts(batch: AccountImportRequest) -> AccountImportResult:
     if batch.supported_platforms_only and batch.adapter == "xianyu":
         raise ImportDocumentError("当前账号管理支持盼之和螃蟹账号。")
-    if batch.adapter in ("panzhi", "crab") and batch.format != "json":
-        platform_name = "盼之" if batch.adapter == "panzhi" else "螃蟹账号"
+    if batch.adapter in ("panzhi", "panzhi_extension", "crab") and batch.format != "json":
+        platform_name = "螃蟹账号" if batch.adapter == "crab" else "盼之"
         raise ImportDocumentError(f"{platform_name}适配器仅接受 JSON 文件。")
     if batch.adapter == "xianyu" and batch.format == "csv":
         raise ImportDocumentError("闲鱼适配器仅接受 JSON 或 JSONL 文件。")
@@ -270,5 +314,8 @@ def import_game_accounts(batch: AccountImportRequest) -> AccountImportResult:
             errors.append(ImportRowError(row=row_number, message=error))
 
     method = "csv" if batch.format == "csv" else "json"
-    count = save_imported_accounts(method, raw_content, valid_rows, on_saved=evaluate_saved_accounts)
+    count = save_imported_accounts(
+        method, raw_content, valid_rows, on_saved=evaluate_saved_accounts,
+        merge_existing=merge_panzhi_extension_observation if batch.adapter == "panzhi_extension" else None,
+    )
     return AccountImportResult(imported=count, errors=errors)

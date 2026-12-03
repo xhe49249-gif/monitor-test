@@ -111,16 +111,18 @@ async function fulfillFixture(session, event) {
   await session.send('Fetch.failRequest', { requestId: event.requestId, errorReason: 'BlockedByClient' });
 }
 
-export async function openFixtureBrowser({ extensionDirectory } = {}) {
+export async function openFixtureBrowser({ extensionDirectory, headed = false, allowLoopback = false } = {}) {
   const executable = await chromeExecutable();
   const workspace = await realpath(fileURLToPath(new URL('../../', import.meta.url)));
   const profile = await mkdtemp(join(workspace, '.panzhi-b1-browser-'));
   const args = [
-    '--headless', '--disable-gpu', '--disable-background-networking', '--disable-component-update',
+    headed ? '--start-minimized' : '--headless', '--disable-gpu', '--disable-background-networking', '--disable-component-update',
     '--disable-sync', '--no-first-run', '--no-default-browser-check',
-    '--host-resolver-rules=MAP * ~NOTFOUND', '--proxy-server=http://127.0.0.1:1',
+    allowLoopback ? '--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1' : '--host-resolver-rules=MAP * ~NOTFOUND',
+    '--proxy-server=http://127.0.0.1:1',
     '--remote-debugging-pipe', `--user-data-dir=${profile}`, 'about:blank',
   ];
+  if (allowLoopback) args.unshift('--proxy-bypass-list=127.0.0.1');
   if (process.env.PANZHI_TEST_NO_SANDBOX === '1') args.unshift('--no-sandbox');
   if (extensionDirectory) args.unshift('--enable-unsafe-extension-debugging');
   const browser = spawn(executable, args, { stdio: ['ignore', 'ignore', 'ignore', 'pipe', 'pipe'], windowsHide: true });
@@ -179,8 +181,86 @@ export async function openFixtureBrowser({ extensionDirectory } = {}) {
       return evaluateScript(expression, sessionId);
     }
 
+    let extensionLoad;
+    function loadExtension() {
+      extensionLoad ??= devTools.send('Extensions.loadUnpacked', { path: extensionDirectory });
+      return extensionLoad;
+    }
+
+    async function interceptTaskPage(taskId, origin, fixtureResponse) {
+      const { id } = await loadExtension();
+      const prefix = `chrome-extension://${id}/task-preview.html?task=${taskId}&`;
+      for (let attempt = 0; attempt < 20; attempt += 1) {
+        const { targetInfos } = await devTools.send('Target.getTargets');
+        const preview = targetInfos.find((target) => target.type === 'page' && target.url.startsWith(prefix));
+        if (preview) {
+          const { sessionId } = await devTools.send('Target.attachToTarget', { targetId: preview.targetId, flatten: true });
+          devTools.onEvent('Fetch.requestPaused', sessionId, ({ requestId, request }) => {
+            Promise.resolve().then(async () => {
+              const { body, status } = await fixtureResponse(new URL(request.url));
+              await devTools.send('Fetch.fulfillRequest', {
+                requestId, responseCode: status, body: Buffer.from(body).toString('base64'),
+                responseHeaders: [
+                  { name: 'Content-Type', value: 'text/html; charset=utf-8' },
+                  { name: 'Cache-Control', value: 'no-store' },
+                ],
+              }, sessionId);
+            }).catch((error) => { interceptionError = error; });
+          });
+          await devTools.send('Fetch.enable', { patterns: [{ urlPattern: `${origin}/*` }] }, sessionId);
+          return;
+        }
+        await delay(20);
+      }
+      throw new Error(`Chrome did not create a preview to intercept for task ${taskId}.`);
+    }
+
+    async function openExtensionPage() {
+      const { id } = await loadExtension();
+      const { targetId } = await devTools.send('Target.createTarget', {
+        url: `chrome-extension://${id}/popup.html`, background: true,
+      });
+      const attached = await devTools.send('Target.attachToTarget', { targetId, flatten: true });
+      const scriptSessionId = attached.sessionId;
+      for (let attempt = 0; attempt < 50; attempt += 1) {
+        if (await evaluateScript('Boolean(globalThis.chrome?.runtime?.id)', scriptSessionId)) {
+          return {
+            id,
+            evaluate(expression) { return evaluateScript(expression, scriptSessionId); },
+            async stopWorker() {
+              const scriptURL = `chrome-extension://${id}/background-task.js`;
+              let worker;
+              devTools.onEvent('ServiceWorker.workerVersionUpdated', scriptSessionId, ({ versions }) => {
+                worker = versions.find((version) => version.scriptURL === scriptURL && version.runningStatus === 'running') || worker;
+              });
+              await devTools.send('ServiceWorker.disable', {}, scriptSessionId);
+              await devTools.send('ServiceWorker.enable', {}, scriptSessionId);
+              for (let attempt = 0; !worker && attempt < 50; attempt += 1) await delay(100);
+              if (!worker) throw new Error('Chrome did not report a running extension service worker.');
+              const { targetInfos } = await devTools.send('Target.getTargets', { filter: [{ type: 'service_worker' }] });
+              const running = targetInfos.find((target) => target.url === scriptURL);
+              if (!running) throw new Error('Expected a live extension service worker before stopping it.');
+              await devTools.send('ServiceWorker.stopWorker', { versionId: worker.versionId }, scriptSessionId);
+              for (let attempt = 0; attempt < 50; attempt += 1) {
+                const { targetInfos } = await devTools.send('Target.getTargets', { filter: [{ type: 'service_worker' }] });
+                if (!targetInfos.some((target) => target.targetId === running.targetId)) return running.targetId;
+                await delay(100);
+              }
+              throw new Error('Chrome did not stop the extension service worker.');
+            },
+            async workerTarget() {
+              const { targetInfos } = await devTools.send('Target.getTargets', { filter: [{ type: 'service_worker' }] });
+              return targetInfos.find((target) => target.url === `chrome-extension://${id}/background-task.js`)?.targetId;
+            },
+          };
+        }
+        await delay(100);
+      }
+      throw new Error('Chrome did not load the extension page in the background.');
+    }
+
     async function openExtensionPopup() {
-      const { id } = await devTools.send('Extensions.loadUnpacked', { path: extensionDirectory });
+      const { id } = await loadExtension();
       const tabs = await devTools.send('Target.getTargets', { filter: [{ type: 'tab' }] });
       const activeTab = tabs.targetInfos.find((target) => target.url.startsWith(`${baseUrl}/`));
       if (!activeTab) throw new Error('Open a fixture before invoking the extension action.');
@@ -212,7 +292,11 @@ export async function openFixtureBrowser({ extensionDirectory } = {}) {
       throw new Error('Chrome did not open the extension action popup.');
     }
 
-    return { baseUrl, evaluate, close, ...(extensionDirectory && { openExtensionPopup }) };
+    return {
+      baseUrl, evaluate, close,
+      evaluateCurrent(expression) { return evaluateScript(expression, sessionId); },
+      ...(extensionDirectory && { openExtensionPopup, openExtensionPage, interceptTaskPage }),
+    };
   } catch (error) {
     await close();
     throw error;

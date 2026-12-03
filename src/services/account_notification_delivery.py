@@ -5,8 +5,10 @@ import logging
 
 from src.infrastructure.external.notification_clients.bark_client import BarkClient
 from src.infrastructure.persistence.account_notification_repository import (
+    authorize_event_delivery,
     claim_next_event,
     finish_event,
+    get_delivery_state,
     get_global_settings,
 )
 from src.services.notification_config_service import load_notification_settings
@@ -18,7 +20,7 @@ logger = logging.getLogger(__name__)
 
 async def deliver_pending_account_notifications(limit: int = 20) -> int:
     """Attempt delivery for a bounded batch of pending events."""
-    if not (await asyncio.to_thread(get_global_settings)).enabled:
+    if (await asyncio.to_thread(get_delivery_state)).paused or not (await asyncio.to_thread(get_global_settings)).enabled:
         return 0
     bark_url = (await asyncio.to_thread(load_notification_settings)).bark_url
     if not bark_url:
@@ -29,6 +31,8 @@ async def deliver_pending_account_notifications(limit: int = 20) -> int:
     for _ in range(limit):
         event = await asyncio.to_thread(claim_next_event)
         if event is None:
+            break
+        if not await asyncio.to_thread(authorize_event_delivery, event.id, event.attempt_count):
             break
         results = await service.send_notification({
             "商品链接": event.url or "",

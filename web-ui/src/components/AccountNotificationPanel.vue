@@ -2,12 +2,12 @@
 import { onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import {
-  accountNotificationFields, getAccountNotificationSettings, getAccountPlanNotificationSettings,
+  accountNotificationFields, getAccountNotificationDelivery, getAccountNotificationSettings, getAccountPlanNotificationSettings,
   listAccountNotificationEvents, retryAccountNotification, saveAccountNotificationSettings,
-  saveAccountPlanNotificationSettings,
+  saveAccountPlanNotificationSettings, setAccountNotificationDeliveryPaused,
 } from '@/api/accountNotifications'
 import type {
-  AccountNotificationEvent, AccountNotificationSettings, AccountPlanNotificationSettings,
+  AccountNotificationDeliveryState, AccountNotificationEvent, AccountNotificationSettings, AccountPlanNotificationSettings,
 } from '@/api/accountNotifications'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog'
@@ -28,6 +28,9 @@ const global = ref<AccountNotificationSettings | null>(null)
 const globalBusy = ref(false)
 const globalError = ref('')
 const globalSaved = ref(false)
+const delivery = ref<AccountNotificationDeliveryState | null>(null)
+const deliveryBusy = ref(false)
+const deliveryError = ref('')
 const planForm = ref<PlanForm | null>(null)
 const planBusy = ref(false)
 const planError = ref('')
@@ -72,6 +75,20 @@ async function saveGlobal() {
     globalError.value = (err as Error).message
   } finally {
     globalBusy.value = false
+  }
+}
+
+async function updateDelivery(paused?: boolean) {
+  deliveryBusy.value = true
+  deliveryError.value = ''
+  try {
+    delivery.value = paused === undefined
+      ? await getAccountNotificationDelivery()
+      : await setAccountNotificationDeliveryPaused(paused)
+  } catch (err) {
+    deliveryError.value = (err as Error).message
+  } finally {
+    deliveryBusy.value = false
   }
 }
 
@@ -150,6 +167,7 @@ async function retry(eventId: number) {
 watch(() => props.plan?.id, loadPlan, { immediate: true })
 onMounted(() => {
   void loadGlobal()
+  void updateDelivery()
   void loadEvents(0)
 })
 </script>
@@ -177,6 +195,25 @@ onMounted(() => {
         </form>
         <p v-else-if="globalBusy" class="text-sm text-muted-foreground">{{ t('common.loading') }}</p>
         <Button v-else variant="outline" size="sm" @click="loadGlobal">{{ t('common.refresh') }}</Button>
+      </section>
+
+      <section class="space-y-3 rounded-xl border p-4" aria-labelledby="account-notification-delivery-title">
+        <h3 id="account-notification-delivery-title" class="font-semibold">{{ t('accountMonitor.notifications.delivery') }}</h3>
+        <p class="text-sm text-muted-foreground">{{ t('accountMonitor.notifications.deliveryHint') }}</p>
+        <p v-if="deliveryError" class="app-alert-error whitespace-pre-line" role="alert">{{ deliveryError }}</p>
+        <p v-if="delivery" class="text-sm" role="status">
+          {{ delivery.paused
+            ? t(delivery.in_flight ? 'accountMonitor.notifications.deliveryDraining' : 'accountMonitor.notifications.deliveryPaused', { count: delivery.in_flight })
+            : t('accountMonitor.notifications.deliveryActive') }}
+        </p>
+        <div class="flex flex-wrap gap-2">
+          <Button v-if="delivery" type="button" size="sm" variant="outline" :disabled="deliveryBusy" @click="updateDelivery(!delivery.paused)">
+            {{ t(delivery.paused ? 'accountMonitor.notifications.resumeDelivery' : 'accountMonitor.notifications.pauseDelivery') }}
+          </Button>
+          <Button type="button" size="sm" variant="outline" :disabled="deliveryBusy" @click="updateDelivery()">
+            {{ t('common.refresh') }}
+          </Button>
+        </div>
       </section>
 
       <section class="space-y-3 rounded-xl border p-4" aria-labelledby="account-notification-plan-title">

@@ -166,3 +166,5 @@ class AccountObservation(BaseModel):
     url: AnyHttpUrl | None = None
     status: Label | None = None
     source: Label | None = None
+    captured_at: datetime | None = None
+    capture_stage: Literal["list", "detail"] | None = None

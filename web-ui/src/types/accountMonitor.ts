@@ -34,7 +34,7 @@ export interface AccountDraft {
 }
 
 export type ImportFormat = 'csv' | 'json'
-export type AccountImportAdapter = 'panzhi' | 'crab'
+export type AccountImportAdapter = 'panzhi' | 'panzhi_extension' | 'crab'
 export type ManagedAccountPlatform = 'panzhi' | 'pangxie'
 type AccountInputMethod = 'manual' | ImportFormat
 

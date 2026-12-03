@@ -3,7 +3,9 @@
 import json
 import sqlite3
 from collections.abc import Callable, Iterator, Sequence
+from dataclasses import dataclass
 from datetime import datetime, timezone
+from typing import Literal
 
 from src.domain.models.game_account import (
     PLATFORM_ALIASES, MANAGED_ACCOUNT_PLATFORMS,
@@ -19,6 +21,7 @@ from src.infrastructure.persistence.sqlite_connection import sqlite_connection
 
 AccountObservationsSaved = Callable[[sqlite3.Connection, int, Sequence[GameAccount]], None]
 AccountObservationUnchanged = Callable[[sqlite3.Connection, GameAccount], None]
+AccountObservationMerge = Callable[[GameAccount, GameAccountPayload], GameAccountPayload]
 
 
 LATEST_ACCOUNT = """
@@ -45,6 +48,17 @@ _RETAINED_IMPORT_FIELDS = {
 
 class DuplicateAccountIdentity(ValueError):
     """编辑后的平台标识已归另一个挂牌使用。"""
+
+
+class PanzhiSubmissionConflict(ValueError):
+    """同一个扩展提交编号已用于另一条观测。"""
+
+
+@dataclass(frozen=True)
+class PanzhiObservationReceipt:
+    account_id: int
+    observation_id: int
+    duplicate: bool = False
 
 
 def _to_account(row: sqlite3.Row) -> GameAccount:
@@ -303,6 +317,7 @@ def save_imported_accounts(
     records: Sequence[tuple[int, GameAccountPayload]],
     *,
     on_saved: AccountObservationsSaved | None = None,
+    merge_existing: AccountObservationMerge | None = None,
 ) -> int:
     if not records:
         return 0
@@ -312,6 +327,14 @@ def save_imported_accounts(
         input_id = _record_input(conn, method, raw_content)
         final_records: dict[int, tuple[int, GameAccountPayload]] = {}
         for row, payload in records:
+            if merge_existing is not None:
+                latest = conn.execute(
+                    f"{LATEST_ACCOUNT} WHERE account.platform = ? AND account.platform_item_id = ? "
+                    "AND account.archived_at IS NULL",
+                    (payload.platform, payload.platform_item_id),
+                ).fetchone()
+                if latest is not None:
+                    payload = merge_existing(_to_account(latest), payload)
             account_id = _upsert_identity(conn, payload)
             observation_id = _record_observation(conn, account_id, input_id, row, payload)
             if on_saved is not None:
@@ -355,6 +378,81 @@ def save_collected_account(
     return "updated" if existing else "added"
 
 
+def save_panzhi_extension_observation(
+    payload: GameAccountPayload,
+    raw_content: bytes,
+    *,
+    submission_id: str,
+    content_hash: str,
+    stage: Literal["list", "detail"],
+    captured_at: str,
+    db_path: str,
+    merge_existing: AccountObservationMerge,
+    on_saved: AccountObservationsSaved,
+) -> PanzhiObservationReceipt:
+    """Append one measured observation alongside its effective listing snapshot."""
+    bootstrap_sqlite_storage(db_path)
+    with sqlite_connection(db_path) as conn, conn:
+        conn.execute("BEGIN IMMEDIATE")
+        receipt = conn.execute(
+            """
+            SELECT receipt.content_hash, receipt.observation_id, observation.account_id
+            FROM panzhi_extension_receipts AS receipt
+            JOIN game_account_observations AS observation ON observation.id = receipt.observation_id
+            WHERE receipt.submission_id = ?
+            """,
+            (submission_id,),
+        ).fetchone()
+        if receipt is not None:
+            if receipt["content_hash"] != content_hash:
+                raise PanzhiSubmissionConflict("提交编号已用于不同的观测。")
+            return PanzhiObservationReceipt(receipt["account_id"], receipt["observation_id"], duplicate=True)
+
+        existing = conn.execute(
+            "SELECT id, archived_at FROM game_accounts WHERE platform = ? AND platform_item_id = ?",
+            (payload.platform, payload.platform_item_id),
+        ).fetchone()
+        effective = payload
+        if existing is None:
+            account_id = _upsert_identity(conn, payload)
+        else:
+            account_id = existing["id"]
+            previous_row = conn.execute(f"{LATEST_ACCOUNT} WHERE account.id = ?", (account_id,)).fetchone()
+            if previous_row is not None:
+                previous = _to_account(previous_row)
+                newest_capture = conn.execute(
+                    """
+                    SELECT MAX(receipt.captured_at)
+                    FROM game_account_observations AS observation
+                    JOIN panzhi_extension_receipts AS receipt ON receipt.observation_id = observation.id
+                    WHERE observation.account_id = ?
+                    """,
+                    (account_id,),
+                ).fetchone()[0]
+                if newest_capture is not None and captured_at < newest_capture:
+                    effective = GameAccountPayload.model_validate(previous.model_dump(include=set(GameAccountPayload.model_fields)))
+                else:
+                    effective = merge_existing(previous, payload)
+            conn.execute("UPDATE game_accounts SET title = ? WHERE id = ?", (effective.title, account_id))
+
+        input_id = _record_input(conn, "json", raw_content)
+        observation_id = _record_observation(conn, account_id, input_id, 1, effective)
+        conn.execute(
+            """
+            INSERT INTO panzhi_extension_receipts
+                (submission_id, content_hash, observation_id, stage, captured_at, observed_payload_json)
+            VALUES (?, ?, ?, ?, ?, ?)
+            """,
+            (submission_id, content_hash, observation_id, stage, captured_at, payload.model_dump_json()),
+        )
+        if existing is None or existing["archived_at"] is None:
+            account = GameAccount(
+                **effective.model_dump(), id=account_id, observation_id=observation_id, input_method="json",
+            )
+            on_saved(conn, input_id, [account])
+        return PanzhiObservationReceipt(account_id, observation_id)
+
+
 def archive_account(account_id: int) -> bool:
     bootstrap_sqlite_storage()
     with sqlite_connection() as conn, conn:
@@ -365,10 +463,12 @@ def archive_account(account_id: int) -> bool:
 
 
 _OBSERVATION_COLUMNS = """observation.id AS observation_id, observation.input_row,
-                          observation.payload_json, input.input_method, input.received_at"""
+                          COALESCE(receipt.observed_payload_json, observation.payload_json) AS payload_json,
+                          input.input_method, input.received_at, receipt.captured_at, receipt.stage AS capture_stage"""
 _OBSERVATION_TABLES = """
 FROM game_account_observations AS observation
 JOIN game_account_inputs AS input ON input.id = observation.input_id
+LEFT JOIN panzhi_extension_receipts AS receipt ON receipt.observation_id = observation.id
 """
 
 
@@ -378,6 +478,7 @@ def _to_observation(row: sqlite3.Row, payload: dict) -> AccountObservation:
         input_row=row["input_row"], received_at=row["received_at"],
         price=payload.get("price"), url=payload.get("url"),
         status=payload.get("status"), source=payload.get("source"),
+        captured_at=row["captured_at"], capture_stage=row["capture_stage"],
     )
 
 

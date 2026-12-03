@@ -1,11 +1,16 @@
 {
   "manifest_version": 3,
-  "name": "盼之商品列表 · B1 离线原型",
-  "version": "0.1.0",
-  "description": "读取本地模拟页面的王者荣耀商品列表并导出 JSON。",
-  "permissions": ["activeTab", "scripting"],
+  "minimum_chrome_version": "116",
+  "name": "盼之商品读取",
+  "version": "0.4.0",
+  "description": "读取盼之王者荣耀列表和详情，支持提交到本机监控服务。",
+  "permissions": ["activeTab", "scripting", "storage", "alarms"],
+  "optional_host_permissions": ["https://www.pzds.com/*", "http://127.0.0.1/*"],
+  "background": {
+    "service_worker": "background-task.js"
+  },
   "action": {
-    "default_title": "盼之商品列表",
+    "default_title": "盼之商品读取",
     "default_popup": "popup.html"
   }
 }

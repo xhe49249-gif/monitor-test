@@ -19,11 +19,11 @@ class SchedulerService:
         self.scheduler = AsyncIOScheduler(timezone="Asia/Shanghai")
         self.process_service = process_service
 
-    def start(self):
+    def start(self, *, paused: bool = False):
         """启动调度器"""
         if not self.scheduler.running:
-            self.scheduler.start()
-            print("调度器已启动")
+            self.scheduler.start(paused=paused)
+            print("调度器已启动，定时任务保持暂停" if paused else "调度器已启动")
 
     def stop(self):
         """停止调度器"""

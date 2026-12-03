@@ -3,18 +3,93 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>盼之商品列表</title>
+  <title>盼之商品读取</title>
   <link rel="stylesheet" href="popup.css">
   <script defer src="listing-reader.js"></script>
+  <script defer src="live-reader.js"></script>
   <script defer src="popup.js"></script>
 </head>
 <body>
   <header>
-    <h1>盼之商品列表</h1>
+    <h1>盼之商品读取</h1>
     <button id="read-button" type="button">读取当前页</button>
   </header>
 
   <p id="status" role="status" aria-live="polite">正在检查当前页面…</p>
+  <section class="background-task" aria-labelledby="background-title">
+    <h2 id="background-title">后台任务</h2>
+    <p id="background-status" role="status" aria-live="polite">正在检查任务状态…</p>
+    <p id="background-progress" hidden></p>
+    <p id="background-task-reference" hidden>任务 ID <code id="background-task-id"></code></p>
+    <p id="background-error" role="alert" hidden></p>
+    <form id="background-controls">
+      <label id="background-range" hidden><input id="background-full-list" type="checkbox"> 读到列表末尾</label>
+      <div id="background-limits" class="background-limits" hidden>
+        <label for="background-max-pages">最多页数</label>
+        <input id="background-max-pages" type="number" min="1" max="20" value="3" required>
+        <label for="background-max-items">最多商品数</label>
+        <input id="background-max-items" type="number" min="1" max="100" value="30" required>
+      </div>
+      <div class="background-actions">
+        <button id="background-collect" type="submit" hidden>开始后台读取</button>
+        <button id="background-once" type="button" hidden>后台采集并单次提交（最多 3 件）</button>
+        <button id="background-start" type="button" disabled>启动模拟任务</button>
+        <button id="background-pause" type="button" hidden>暂停任务</button>
+        <button id="background-resume" type="button" hidden>恢复任务</button>
+        <button id="background-finish" type="button" hidden>结束任务</button>
+        <button id="background-export" type="button" hidden>导出已读记录</button>
+      </div>
+    </form>
+    <div id="background-export-links" class="background-actions" hidden></div>
+  </section>
+  <section class="background-task" aria-labelledby="monitor-title">
+    <h2 id="monitor-title">定时监控</h2>
+    <p id="monitor-status" role="status" aria-live="polite">正在检查定时状态…</p>
+    <p id="monitor-availability">定时监控需要 Chrome 运行且电脑处于唤醒状态。关闭 Chrome 或休眠期间无法执行。</p>
+    <p id="monitor-timing" hidden></p>
+    <p id="monitor-error" role="alert" hidden></p>
+    <form id="monitor-controls">
+      <div class="background-limits monitor-limits">
+        <label for="monitor-interval">间隔（分钟）</label>
+        <input id="monitor-interval" type="number" min="1" max="1440" value="10" required disabled>
+        <label><input id="monitor-full-list" type="checkbox" disabled>读到列表末尾</label>
+      </div>
+      <div id="monitor-size-limits" class="background-limits monitor-limits">
+        <label for="monitor-max-pages">最多页数</label>
+        <input id="monitor-max-pages" type="number" min="1" max="20" value="3" required disabled>
+        <label for="monitor-max-items">最多商品数</label>
+        <input id="monitor-max-items" type="number" min="1" max="100" value="30" required disabled>
+      </div>
+      <div class="background-actions">
+        <button id="monitor-enable" type="submit" hidden>启用定时</button>
+        <button id="monitor-pause" type="button" hidden>暂停定时</button>
+        <button id="monitor-resume" type="button" hidden>恢复定时</button>
+        <button id="monitor-disable" type="button" hidden>关闭定时</button>
+      </div>
+    </form>
+  </section>
+  <details class="background-task">
+    <summary>自动提交至本机</summary>
+    <p id="ingest-status" role="status" aria-live="polite">正在检查提交队列…</p>
+    <p id="ingest-feedback" role="status" hidden></p>
+    <p id="ingest-error" role="alert" hidden></p>
+    <form id="ingest-controls">
+      <div class="ingest-fields">
+        <label for="ingest-port">FastAPI 本机端口</label>
+        <input id="ingest-port" type="number" min="1" max="65535" value="8003" required>
+        <label for="ingest-database-id">数据库 ID</label>
+        <input id="ingest-database-id" type="text" minlength="64" maxlength="64" pattern="[0-9a-f]{64}" spellcheck="false" required>
+        <label for="ingest-token">专用入库令牌</label>
+        <input id="ingest-token" type="password" minlength="32" maxlength="256" autocomplete="new-password" required>
+      </div>
+      <div class="background-actions">
+        <button id="ingest-save" type="submit" disabled>验证并保存连接</button>
+        <button id="ingest-enable" type="button" hidden>启用自动提交</button>
+        <button id="ingest-retry" type="button" hidden>重试待提交记录</button>
+        <button id="ingest-pause" type="button" hidden>暂停自动提交</button>
+      </div>
+    </form>
+  </details>
   <section id="results" hidden>
     <div class="table-scroll">
       <table aria-label="商品读取结果">

@@ -1,0 +1,29 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>模拟单页应用商品列表</title>
+<div class="header-right-inner"><span>个人中心</span></div>
+<div class="sort-item sort-item_active"><span>发布时间</span><i class="icon-bottom"></i></div>
+<div class="goods-list">
+  <a href="/goodsDetails/A001/6"><h4 class="title-text">商品 A 皮肤数量 1</h4><div class="newGoodsList_box_pir">¥ 120.00</div></a>
+  <a href="/goodsDetails/B002/6"><h4 class="title-text">商品 B 皮肤数量 1</h4><div class="newGoodsList_box_pir">¥ 180.00</div></a>
+</div>
+<div class="el-pagination" data-last-page="2">
+  <span aria-current="page">1</span>
+  <button class="btn-next" aria-label="下一页">下一页</button>
+</div>
+<template id="second-page">
+  <a href="/goodsDetails/B002/6"><h4 class="title-text">商品 B 皮肤数量 1</h4><div class="newGoodsList_box_pir">¥ 180.00</div></a>
+  <a href="/goodsDetails/C003/6"><h4 class="title-text">商品 C 皮肤数量 1</h4><div class="newGoodsList_box_pir">¥ 200.00</div></a>
+</template>
+<script>
+  const list = document.querySelector('.goods-list');
+  const button = document.querySelector('.btn-next');
+  button.addEventListener('click', () => {
+    button.disabled = true;
+    document.querySelector('[aria-current="page"]').textContent = '2';
+    history.pushState(null, '', '?client-page=2');
+    setTimeout(() => {
+      list.replaceChildren(document.querySelector('#second-page').content.cloneNode(true));
+    }, 800);
+  });
+</script>

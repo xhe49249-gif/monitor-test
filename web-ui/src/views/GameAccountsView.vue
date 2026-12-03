@@ -57,6 +57,7 @@ const importPlaceholders: Record<ImportMode, string> = {
   csv: 'platform,platform_item_id,title,price,skin_count',
   json: '[{"platform":"panzhi","platform_item_id":"example-id","skin_count":null}]',
   panzhi: '{"商品编号":"PZ-EXAMPLE","挂牌价格":"6014.00","区服":"QQ苹果"}',
+  panzhi_extension: '[{"商品编号":"PZ-EXAMPLE","挂牌价格":"6014.00","皮肤数量":null}]',
   crab: '{"schema":"crab_public_detail_sample_v1","raw":{"path_item_id":"1234567890123456789","price_text":"￥6014"}}',
 }
 
@@ -93,7 +94,10 @@ const archiving = ref(false)
 
 const importOpen = ref(false)
 const importMode = ref<ImportMode>('csv')
-const importAdapter = computed(() => importMode.value === 'panzhi' || importMode.value === 'crab' ? importMode.value : undefined)
+const importAdapter = computed(() => {
+  const mode = importMode.value
+  return mode === 'csv' || mode === 'json' ? undefined : mode
+})
 const importContent = ref('')
 const importReport = ref<ImportReport | null>(null)
 const importError = ref('')
@@ -597,6 +601,7 @@ onMounted(loadAccounts)
               <span>{{ t('accountMonitor.importMode') }}</span>
               <select v-model="importMode" :class="selectClass" :disabled="importing">
                 <option value="panzhi">{{ t('accountMonitor.importPanzhi') }}</option>
+                <option value="panzhi_extension">{{ t('accountMonitor.importPanzhiExtension') }}</option>
                 <option value="crab">{{ t('accountMonitor.importCrab') }}</option>
                 <option value="csv">{{ t('accountMonitor.importUnifiedCsv') }}</option>
                 <option value="json">{{ t('accountMonitor.importUnifiedJson') }}</option>

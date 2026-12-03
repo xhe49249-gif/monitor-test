@@ -7,6 +7,7 @@ from datetime import datetime, timedelta, timezone
 
 from src.domain.models.account_notification import (
     AccountNotificationAttempt,
+    AccountNotificationDeliveryState,
     AccountNotificationEvent,
     AccountNotificationGlobalSettings,
     AccountPlanNotificationSettings,
@@ -20,6 +21,7 @@ id, plan_id, account_id, observation_id, event_type, title, body, url,
 created_at, status, attempt_count, last_error
 """
 _EXPIRY_MESSAGE = "发送过程已中断，送达情况未知。"
+_DELIVERY_PAUSE_KEY = "notifications:account_bark_delivery_paused"
 
 
 class AccountNotificationNotRetryable(ValueError):
@@ -53,6 +55,36 @@ def set_global_settings(settings: AccountNotificationGlobalSettings) -> AccountN
             (settings.enabled,),
         )
     return settings
+
+
+def _delivery_paused(conn: sqlite3.Connection) -> bool:
+    row = conn.execute("SELECT value FROM app_metadata WHERE key = ?", (_DELIVERY_PAUSE_KEY,)).fetchone()
+    return row is not None and row["value"] == "1"
+
+
+def _delivery_state(conn: sqlite3.Connection) -> AccountNotificationDeliveryState:
+    paused = _delivery_paused(conn)
+    in_flight = conn.execute("SELECT count(*) FROM account_notification_events WHERE status = 'sending'").fetchone()[0]
+    return AccountNotificationDeliveryState(paused=paused, in_flight=in_flight)
+
+
+def get_delivery_state() -> AccountNotificationDeliveryState:
+    bootstrap_sqlite_storage()
+    with sqlite_connection() as conn, conn:
+        conn.execute("BEGIN")
+        return _delivery_state(conn)
+
+
+def set_delivery_paused(paused: bool) -> AccountNotificationDeliveryState:
+    with _notification_write() as conn:
+        conn.execute(
+            """
+            INSERT INTO app_metadata (key, value) VALUES (?, ?)
+            ON CONFLICT (key) DO UPDATE SET value = excluded.value
+            """,
+            (_DELIVERY_PAUSE_KEY, "1" if paused else "0"),
+        )
+        return _delivery_state(conn)
 
 
 def get_plan_settings(
@@ -195,6 +227,8 @@ def _expire_claims(conn: sqlite3.Connection, now: str) -> None:
 
 def claim_next_event() -> AccountNotificationEvent | None:
     with _notification_write() as conn:
+        if _delivery_paused(conn):
+            return None
         now = datetime.now(timezone.utc)
         _expire_claims(conn, now.isoformat())
         if not get_global_settings(conn).enabled:
@@ -233,6 +267,38 @@ def claim_next_event() -> AccountNotificationEvent | None:
             (event_id, attempt, now.isoformat()),
         )
         return _read_event(conn, event_id)
+
+
+def authorize_event_delivery(event_id: int, attempt_number: int) -> bool:
+    """Recheck the delivery gate while the claim still reserves this attempt."""
+    with _notification_write() as conn:
+        now = datetime.now(timezone.utc).isoformat()
+        active = conn.execute(
+            """
+            SELECT 1 FROM account_notification_events
+            WHERE id = ? AND status = 'sending' AND attempt_count = ? AND lease_until > ?
+            """,
+            (event_id, attempt_number, now),
+        ).fetchone()
+        if active is None:
+            return False
+        if not _delivery_paused(conn) and get_global_settings(conn).enabled:
+            return True
+
+        # Nothing has been sent. Preserve the event and its previous attempt history.
+        conn.execute(
+            """
+            UPDATE account_notification_events
+            SET status = 'pending', attempt_count = attempt_count - 1, lease_until = NULL
+            WHERE id = ?
+            """,
+            (event_id,),
+        )
+        conn.execute(
+            "DELETE FROM account_notification_attempts WHERE event_id = ? AND attempt_number = ?",
+            (event_id, attempt_number),
+        )
+        return False
 
 
 def finish_event(event_id: int, attempt_number: int, *, success: bool, message: str) -> bool:

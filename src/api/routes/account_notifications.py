@@ -5,6 +5,7 @@ from pydantic import BaseModel
 
 from src.domain.models.account_notification import (
     AccountNotificationAttempt,
+    AccountNotificationDeliveryState,
     AccountNotificationEvent,
     AccountNotificationGlobalSettings,
     AccountPlanNotificationSettings,
@@ -30,6 +31,21 @@ def get_notification_settings() -> AccountNotificationGlobalSettings:
 @router.put("/settings")
 def update_notification_settings(settings: AccountNotificationGlobalSettings) -> AccountNotificationGlobalSettings:
     return notifications.set_global_settings(settings)
+
+
+@router.get("/delivery")
+def get_notification_delivery() -> AccountNotificationDeliveryState:
+    return notifications.get_delivery_state()
+
+
+@router.post("/delivery/pause")
+def pause_notification_delivery() -> AccountNotificationDeliveryState:
+    return notifications.set_delivery_paused(True)
+
+
+@router.post("/delivery/resume")
+def resume_notification_delivery() -> AccountNotificationDeliveryState:
+    return notifications.set_delivery_paused(False)
 
 
 @router.get("/plans/{plan_id}")

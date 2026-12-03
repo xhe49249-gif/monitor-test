@@ -116,6 +116,18 @@ panzhi,demo-001,离线样本,,qq,android,0,[],true
 
 </details>
 
+## 盼之扩展入库和服务核对
+
+正式库的默认位置是项目根目录下的 `data/app.sqlite3`。启动正式或验收实例前，使用 `APP_DATABASE_FILE` 选择数据库，并在 `APP_EXPECTED_DATABASE_FILE` 中指定预期绝对路径。实际路径不一致时，API 会在初始化 SQLite 前停止。临时验收应指定独立目录、SQLite 文件和端口。
+
+`GET /health` 检查 SQLite 连接、实际路径与账号表是否可读，返回运行模式及 `database.id`。该标识是解析后绝对路径经过平台大小写规范化后的 SHA-256 摘要。启动日志会列出数据库绝对路径和工作目录。检查正式库时可设置 `APP_RUNTIME_MODE=inspection`，该模式只开放健康检查，通过只读连接核对 SQLite，且不启动采集调度或通知投递。
+
+Windows 日常服务可用 PowerShell 7 运行 `start-panzhi-service.ps1`。它使用工作区 `.venv`，将正式 SQLite 固定在 `data/app.sqlite3`，监听 `127.0.0.1:8003`，并以暂停状态启动采集调度和 Bark 投递。扩展专用令牌以 Windows 当前用户 DPAPI 加密保存在本地 `state/`，重启沿用同一令牌。
+
+扩展通过 `GET /api/collectors/panzhi/connection` 验证专用 Bearer 令牌和 `X-Panzhi-Database-Id`。通过返回 `204`，只读取运行状态。列表与详情观测分别通过 `POST /api/collectors/panzhi/observations` 提交。令牌由 `PANZHI_EXTENSION_INGEST_TOKEN` 配置，独立于管理账号和盼之登录凭据。请为不同实例分别配置随机令牌。业务数据由 API 接收，通过平台与商品编号定位挂牌。
+
+账号监控的 Bark 投递可通过管理界面独立暂停。需在 worker 启动前保证暂停时，可设置 `APP_BARK_START_PAUSED=1`，服务会先把暂停状态写入 SQLite 再启动 worker。`GET /api/account-notifications/delivery` 返回暂停状态和已放行的在途数量。`paused=true` 且 `in_flight=0` 时，新事件仍可生成并留在 SQLite 队列，worker 不会领单。若暂停前已有 HTTP 请求，需等待其结束。恢复需要用户明确操作，暂停状态不会因服务重启而清除。
+
 ## 盼之 A2 一次性采集
 
 ### 平台授权记录

@@ -34,3 +34,15 @@ GAME_ACCOUNT_SCHEMA = (
     ON game_account_observations(account_id, id DESC)
     """,
 )
+
+
+PANZHI_EXTENSION_RECEIPTS_SCHEMA = """
+CREATE TABLE IF NOT EXISTS panzhi_extension_receipts (
+    submission_id TEXT PRIMARY KEY NOT NULL,
+    content_hash TEXT NOT NULL,
+    observation_id INTEGER NOT NULL UNIQUE REFERENCES game_account_observations(id),
+    stage TEXT NOT NULL CHECK (stage IN ('list', 'detail')),
+    captured_at TEXT NOT NULL,
+    observed_payload_json TEXT NOT NULL
+)
+"""

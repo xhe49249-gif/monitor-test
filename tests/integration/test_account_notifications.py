@@ -14,6 +14,7 @@ from fastapi.testclient import TestClient
 
 from src.api import auth
 from src.infrastructure.adapters.panzhi_inventory import IncompleteInventory, VerificationNeeded
+from src.infrastructure.persistence import account_notification_repository as notifications
 from src.services import account_notification_delivery as delivery
 
 
@@ -460,6 +461,64 @@ def test_failed_delivery_can_retry_after_restart_and_keeps_deduplication(local_a
             (1, False, "HTTP 503"), (2, True, "发送成功"),
         ]
         assert client.post(retry).status_code == 409
+
+
+def test_delivery_pause_preserves_queue_across_restart_until_explicit_resume(local_app, mock_bark):
+    state_path = f"{NOTIFICATIONS}/delivery"
+    product = _record("delivery-paused", "700")
+    with local_app() as client:
+        assert client.get(state_path).json() == {"paused": False, "in_flight": 0}
+        _put(client, f"{NOTIFICATIONS}/settings", {"enabled": True})
+        _plan(client, "暂停 Bark 投递", {"enabled": True})
+        assert client.post(f"{state_path}/pause").json() == {"paused": True, "in_flight": 0}
+        _import(client, product, product)
+        assert notifications.claim_next_event() is None
+        assert asyncio.run(delivery.deliver_pending_account_notifications()) == 0
+        [pending] = _events(client)
+        assert (pending["status"], pending["attempt_count"]) == ("pending", 0)
+        assert client.get(f"{NOTIFICATIONS}/events/{pending['id']}/attempts").json() == []
+        assert mock_bark.calls == []
+
+    with local_app() as client:
+        assert client.get(state_path).json() == {"paused": True, "in_flight": 0}
+        assert client.get(f"{NOTIFICATIONS}/settings").json() == {"enabled": True}
+        assert asyncio.run(delivery.deliver_pending_account_notifications()) == 0
+        assert _events(client) == [pending]
+        assert mock_bark.calls == []
+        assert client.post(f"{state_path}/resume").json() == {"paused": False, "in_flight": 0}
+        assert asyncio.run(delivery.deliver_pending_account_notifications()) == 1
+        [sent] = _events(client)
+        assert (sent["id"], sent["status"], sent["attempt_count"]) == (pending["id"], "sent", 1)
+        assert len(mock_bark.calls) == 1
+
+
+def test_delivery_pause_after_claim_prevents_http_and_returns_unsent_event(local_app, mock_bark, monkeypatch):
+    original_claim = delivery.claim_next_event
+
+    def claim_and_pause():
+        event = original_claim()
+        state = notifications.set_delivery_paused(True)
+        assert (state.paused, state.in_flight) == (True, 1)
+        return event
+
+    with local_app() as client:
+        _put(client, f"{NOTIFICATIONS}/settings", {"enabled": True})
+        _plan(client, "领单后暂停", {"enabled": True})
+        _import(client, _record("pause-after-claim", "700"))
+        monkeypatch.setattr(delivery, "claim_next_event", claim_and_pause)
+        assert asyncio.run(delivery.deliver_pending_account_notifications()) == 0
+        [pending] = _events(client)
+        assert (pending["status"], pending["attempt_count"]) == ("pending", 0)
+        assert client.get(f"{NOTIFICATIONS}/events/{pending['id']}/attempts").json() == []
+        assert client.get(f"{NOTIFICATIONS}/delivery").json() == {"paused": True, "in_flight": 0}
+        assert mock_bark.calls == []
+
+        monkeypatch.setattr(delivery, "claim_next_event", original_claim)
+        assert client.post(f"{NOTIFICATIONS}/delivery/resume").status_code == 200
+        assert asyncio.run(delivery.deliver_pending_account_notifications()) == 1
+        [sent] = _events(client)
+        assert (sent["id"], sent["status"], sent["attempt_count"]) == (pending["id"], "sent", 1)
+        assert len(mock_bark.calls) == 1
 
 
 def test_lifespan_worker_sends_queued_alerts_for_both_platforms(local_app, mock_bark, monkeypatch):

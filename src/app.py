@@ -3,10 +3,13 @@
 整合所有路由和服务
 """
 import asyncio
+import os
+import sqlite3
 from contextlib import asynccontextmanager, suppress
 from pathlib import Path
 
-from fastapi import Depends, FastAPI, HTTPException
+from fastapi import Depends, FastAPI, HTTPException, Request
+from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
@@ -24,6 +27,7 @@ from src.api.routes import (
     monitoring_plans,
     account_notifications,
     panzhi_collection,
+    panzhi_extension_ingest,
 )
 from src.api.dependencies import (
     set_process_service,
@@ -34,7 +38,9 @@ from src.services.process_service import ProcessService
 from src.services.scheduler_service import SchedulerService
 from src.services.task_log_cleanup_service import cleanup_task_logs
 from src.services.account_notification_delivery import run_account_notification_worker
+from src.infrastructure.persistence.account_notification_repository import set_delivery_paused
 from src.infrastructure.persistence.sqlite_bootstrap import bootstrap_sqlite_storage
+from src.infrastructure.persistence.sqlite_runtime import SqliteRuntime
 from src.infrastructure.persistence.sqlite_task_repository import SqliteTaskRepository
 from src.infrastructure.config.settings import settings as app_settings
 
@@ -69,9 +75,19 @@ set_scheduler_service(scheduler_service)
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     """应用生命周期管理"""
-    # 启动时
+    runtime = SqliteRuntime.from_environment()
+    app.state.sqlite_runtime = runtime
+    print(f"SQLite 数据库 {runtime.path}，工作目录 {Path.cwd()}，运行模式 {runtime.mode}")
+    if runtime.mode == "inspection":
+        await run_in_threadpool(runtime.check)
+        yield
+        return
+
     print("正在启动应用...")
-    bootstrap_sqlite_storage()
+    bootstrap_sqlite_storage(str(runtime.path))
+    await run_in_threadpool(runtime.check)
+    if os.getenv("APP_BARK_START_PAUSED", "").strip() == "1":
+        await run_in_threadpool(set_delivery_paused, True)
     cleanup_task_logs(keep_days=app_settings.task_log_retention_days)
 
     # 重置所有任务状态为停止
@@ -85,7 +101,10 @@ async def lifespan(app: FastAPI):
 
     # 加载定时任务
     await scheduler_service.reload_jobs(tasks_list)
-    scheduler_service.start()
+    if os.getenv("APP_SCHEDULER_START_PAUSED", "").strip() == "1":
+        scheduler_service.start(paused=True)
+    else:
+        scheduler_service.start()
     notification_worker = asyncio.create_task(run_account_notification_worker())
 
     print("应用启动完成")
@@ -109,6 +128,26 @@ app = FastAPI(
     lifespan=lifespan
 )
 
+
+class InspectionOnlyMiddleware:
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        runtime = getattr(scope["app"].state, "sqlite_runtime", None)
+        if runtime and runtime.mode == "inspection":
+            if scope["type"] == "websocket":
+                await send({"type": "websocket.close", "code": 1008})
+                return
+            if scope["type"] == "http" and (scope["path"] != "/health" or scope["method"] not in {"GET", "HEAD"}):
+                response = JSONResponse(status_code=503, content={"detail": "当前 API 处于只读健康检查模式"})
+                await response(scope, receive, send)
+                return
+        await self.app(scope, receive, send)
+
+
+app.add_middleware(InspectionOnlyMiddleware)
+
 # 注册路由
 install_authentication(app)
 for routes in (
@@ -116,6 +155,7 @@ for routes in (
     account_notifications, panzhi_collection,
 ):
     app.include_router(routes.router, dependencies=[Depends(require_authentication)])
+app.include_router(panzhi_extension_ingest.router)
 app.include_router(websocket.router)
 
 # 挂载静态文件
@@ -130,9 +170,28 @@ if Path("dist/assets").is_dir():
 
 # 健康检查端点
 @app.get("/health")
-async def health_check():
-    """健康检查（无需认证）"""
-    return {"status": "healthy", "message": "服务正常运行"}
+@app.head("/health", include_in_schema=False)
+async def health_check(request: Request):
+    runtime = getattr(request.app.state, "sqlite_runtime", None)
+    if runtime is None:
+        return JSONResponse(status_code=503, content={"status": "unavailable"})
+    try:
+        await run_in_threadpool(runtime.check)
+    except sqlite3.Error:
+        return JSONResponse(status_code=503, content={"status": "unavailable", "mode": runtime.mode})
+    return JSONResponse(
+        content={
+            "status": "healthy",
+            "message": "服务正常运行",
+            "mode": runtime.mode,
+            "database": {
+                "id": runtime.database_id,
+                "status": "ready",
+                "mode": "read_only" if runtime.mode == "inspection" else "read_write",
+            },
+        },
+        headers={"Cache-Control": "no-store"},
+    )
 
 
 @app.get("/")

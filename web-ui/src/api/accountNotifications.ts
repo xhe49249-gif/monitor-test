@@ -12,6 +12,11 @@ export interface AccountNotificationSettings {
   enabled: boolean
 }
 
+export interface AccountNotificationDeliveryState {
+  paused: boolean
+  in_flight: number
+}
+
 export interface AccountPlanNotificationSettings extends AccountNotificationSettings {
   notify_first_match: boolean
   notify_price_drop: boolean
@@ -57,6 +62,14 @@ export function getAccountNotificationSettings(): Promise<AccountNotificationSet
 
 export function saveAccountNotificationSettings(settings: AccountNotificationSettings): Promise<AccountNotificationSettings> {
   return http(`${path}/settings`, putSettings(settings))
+}
+
+export function getAccountNotificationDelivery(): Promise<AccountNotificationDeliveryState> {
+  return http(`${path}/delivery`)
+}
+
+export function setAccountNotificationDeliveryPaused(paused: boolean): Promise<AccountNotificationDeliveryState> {
+  return http(`${path}/delivery/${paused ? 'pause' : 'resume'}`, { method: 'POST' })
 }
 
 export function getAccountPlanNotificationSettings(planId: number): Promise<AccountPlanNotificationSettings> {

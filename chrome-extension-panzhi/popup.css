@@ -57,6 +57,75 @@ button:disabled {
   color: #a0302a;
 }
 
+.background-task {
+  margin: 0 0 12px;
+  padding: 12px;
+  border: 1px solid #dbe6e2;
+  border-radius: 6px;
+  background: white;
+}
+
+.background-task h2, .background-task summary {
+  margin: 0;
+  font-size: 14px;
+}
+
+.background-task summary {
+  cursor: pointer;
+  font-weight: 700;
+}
+
+.background-task p {
+  margin: 6px 0;
+  color: #405950;
+}
+
+#background-task-id {
+  overflow-wrap: anywhere;
+}
+
+#background-error, #monitor-error, #ingest-error {
+  color: #a0302a;
+}
+
+.ingest-fields {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  align-items: center;
+  gap: 8px;
+  margin-top: 10px;
+}
+
+.ingest-fields input {
+  min-width: 0;
+  padding: 3px 4px;
+  border: 1px solid #d3e0db;
+  border-radius: 4px;
+  font: inherit;
+  color: inherit;
+}
+
+.background-limits:not([hidden]), .background-actions:not([hidden]) {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 10px;
+}
+
+.background-limits input[type="number"] {
+  width: 3.7em;
+  padding: 3px 4px;
+  border: 1px solid #d3e0db;
+  border-radius: 4px;
+  font: inherit;
+  color: inherit;
+}
+
+.monitor-limits input:disabled {
+  background: #f7faf9;
+}
+
 .table-scroll {
   max-height: 165px;
   overflow: auto;

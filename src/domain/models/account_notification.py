@@ -23,6 +23,11 @@ class AccountNotificationGlobalSettings(BaseModel):
     enabled: bool = False
 
 
+class AccountNotificationDeliveryState(BaseModel):
+    paused: bool
+    in_flight: int = Field(ge=0)
+
+
 class AccountPlanNotificationSettings(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
